@@ -118,18 +118,17 @@ the prebuilt sherpa-onnx 2.0.3 libraries.
 
 ## Licensing
 
-The default build uses espeak-ng, through the `piper-phonemize` crate, to turn
-any word into phonemes. Scientific vocabulary needs this. espeak-ng is
-**GPL-3.0**, so a binary built with default features must be distributed
-under GPL-3.0.
+Paper Radio is free software under the **GNU General Public License v3.0 or
+later**; see [LICENSE](LICENSE). It uses espeak-ng (GPL-3.0), through the
+`piper-phonemize` crate, to turn any word into phonemes, which scientific
+vocabulary needs.
 
-A build made with `--no-default-features` drops espeak-ng and uses the word
-list that ships with the Kokoro model. That build contains no GPL code, but
-words missing from the list may be skipped.
+A build made with `--no-default-features` leaves espeak-ng out and uses the
+word list that ships with the Kokoro model instead. It's smaller, but words
+missing from the list may be skipped.
 
-- The project's own code is MIT OR Apache-2.0.
-- sherpa-onnx and Kokoro are Apache-2.0.
-- PDFium is BSD-3-Clause.
+Third-party parts: sherpa-onnx and Kokoro are Apache-2.0, and PDFium is
+BSD-3-Clause.
 
 ## Pinned versions
 

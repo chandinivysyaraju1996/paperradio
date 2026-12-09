@@ -1,4 +1,4 @@
-# Paper Radio — Proposal (working name)
+# Paper Radio — Proposal
 
 Offline listening for scientific papers. Import a PDF, get its sections, listen to it read aloud,
 and dictate research notes while you listen. Models download once; after that everything runs on
@@ -10,7 +10,7 @@ the device and nothing leaves it. Proposal written 2026-12-09.
 >
 > **Decided in phase 1:** voice = **Kokoro v1.0 fp32** (int8 was 2.5× slower on the M2);
 > PDF library = **pdfium-render 0.9.6 + PDFium chromium/8125**; pronunciation via **espeak-ng**
-> (default build is therefore GPL-3.0; `--no-default-features` gives a non-GPL lexicon build).
+> License = **GPL-3.0-or-later** (keeps espeak-ng). Name = **Paper Radio**.
 >
 > **To resume in a new session:** "Read PROPOSAL.md and README.md, then plan phase 2 of Paper Radio
 > (Tauri + Svelte desktop app on macOS)."
@@ -224,6 +224,5 @@ pronunciations.json  (global)
 
 1. ~~Voice~~ — decided: Kokoro v1.0 fp32 (Piper kept as a lighter option).
 2. ~~PDF library~~ — decided: pdfium-render; keep testing on your own papers.
-3. License for the open-source release: **GPL-3.0** (keeps espeak-ng, best pronunciation of
-   jargon) or **MIT/Apache-2.0** (lexicon-only build; unknown words may be skipped)?
-4. App name.
+3. ~~License~~ — decided: GPL-3.0-or-later, keeping espeak-ng for pronunciation of jargon.
+4. ~~App name~~ — decided: Paper Radio.
