@@ -4,7 +4,8 @@ Offline listening for scientific papers. Import a PDF, get its sections, listen 
 and dictate research notes while you listen. Models download once; after that everything runs on
 the device and nothing leaves it. Proposal written 2026-12-09.
 
-> **Status (2026-12-09):** Phase 1 built on macOS — Rust core + `paperradio` CLI (see README.md).
+> **Status (2026-12-09):** Phase 1 (Rust core + `paperradio` CLI) and phase 2 (macOS desktop app,
+> Tauri 2 + Svelte 5) built. Phase 3 (Android) is planned below; its toolchain is not installed yet.
 > Architecture: **Rust core + one Svelte UI on every platform via Tauri 2**, with small native
 > Kotlin/Swift plugins for audio and microphone.
 >
@@ -12,8 +13,11 @@ the device and nothing leaves it. Proposal written 2026-12-09.
 > PDF library = **pdfium-render 0.9.6 + PDFium chromium/8125**; pronunciation via **espeak-ng**
 > License = **GPL-3.0-or-later** (keeps espeak-ng). Name = **Paper Radio**.
 >
-> **To resume in a new session:** "Read PROPOSAL.md and README.md, then plan phase 2 of Paper Radio
-> (Tauri + Svelte desktop app on macOS)."
+> **Decided in phase 2:** plain Svelte + Vite (not SvelteKit); listening modes Whole paper,
+> Summary, Skim and Pick sections; contents, references, statements and appendices are never read.
+>
+> **To resume in a new session:** "Read PROPOSAL.md and README.md, then continue phase 3 of Paper
+> Radio (Android), starting with step 3.1."
 
 The value isn't "PDF to speech" — any reader app does that. It's turning a dense two-column paper,
 full of citations, equations and figures, into something you can actually follow by ear.
@@ -199,13 +203,76 @@ pronunciations.json  (global)
    Test reading order on ~10 of your own papers before any UI work.
 2. **Tauri desktop app with the Svelte UI** (Windows): library, import, chapters, player (Rust
    audio), speed, resume, follow-along highlight. Fastest loop for building the UI.
-3. **Android build of the same app:** first a "hello Rust" build to prove cross-compiling sherpa-onnx
+3. **Android build of the same app** (detailed plan above): first a "hello Rust" build to prove cross-compiling sherpa-onnx
    + PDFium works, then the Kotlin player plugin (Media3, background playback, lock-screen controls)
    and the "Open with" intent for PDFs.
 4. **Research notes:** mic plugin (Kotlin) / cpal (desktop), ASR in the core, bookmarks, Markdown
    export.
 5. **iPhone + Mac builds** (needs a Mac): Swift player + mic plugins; share extension later.
 6. **Summaries:** extractive → AI summaries → two-voice mode.
+
+## Phase 3 plan: Android
+
+Checked on 2026-12-09 against the crates already in use:
+
+- **sherpa-onnx 2.0.3** builds for Android out of the box: its build script downloads the official
+  `sherpa-onnx-v2.0.3-android.tar.bz2` and copies the `.so` files into the Tauri project's
+  `gen/android/app/src/main/jniLibs/<abi>/`.
+- **piper-phonemize 1.6.1 (espeak-ng)** has prebuilt Android libraries too, but does *not* copy
+  them into the Tauri project; we bundle `libpiper_phonemize.so` / `libespeak-ng.so` ourselves.
+- **PDFium:** pdfium-render loads `libpdfium.so` at run time; the pdfium-binaries `android-arm64`
+  build goes into jniLibs and is loaded by name instead of from the models folder.
+- **cpal 0.18 / rodio** play through AAudio on Android, so the Rust player can stay as it is.
+- **macOS-only code to replace:** the data folder (`directories` has no Android answer; Tauri's
+  `app_data_dir` is passed in instead), M4A export via `afconvert`, and "Show in Finder" /
+  "Open the original PDF" via `open`.
+- **Google Play's 16 KB page-size rule** applies to updates from 1 Feb 2027 for apps targeting
+  Android 15+. Every bundled `.so` must be checked (`zipalign -P 16 -c`); ours are linked with
+  `-z max-page-size=16384`. Prebuilt sherpa-onnx/PDFium/espeak libraries may need rebuilding.
+
+Toolchain (not installed yet; about 1.2 GB download, 3.5 GB on disk): JDK 17 (Temurin), Android
+command-line tools, platform-tools, Android 15 (API 35) platform and build-tools, NDK r27 (LTS),
+`rustup target add aarch64-linux-android`. Only arm64 is built at first.
+
+### 3.1 Prove it builds (before porting anything)
+`tauri android init`, then a debug APK of the current app with the core linked in. On a device:
+extract the text of one PDF, speak one sentence, and time Kokoro fp32, Kokoro int8 and Piper
+(seconds of audio per second of compute). **Gate:** if Kokoro can't stay ahead of playback on a
+mid-range phone, Piper becomes the phone default and Kokoro stays an option.
+
+### 3.2 Core changes for mobile
+- `DataDir` built from a path the app passes in (Tauri `app_data_dir`); CLI keeps its default.
+- PDFium bound by library name on Android.
+- Export: WAV everywhere; M4A on Android through MediaCodec in the Kotlin plugin (3.3).
+- Model setup screen works on phone storage and mobile data (ask before a 350 MB download on a
+  metered connection; downloads already resume).
+
+### 3.3 Background playback (Kotlin plugin)
+Rust keeps generating and playing the audio. A small Kotlin plugin runs a Media3
+`MediaSessionService` (foreground service, type `mediaPlayback`) with a `SimpleBasePlayer` that
+mirrors the Rust player's state and forwards play/pause/seek/skip back to Rust. That gives the
+lock-screen and notification controls, headphone buttons, audio focus (pause for calls, duck for
+navigation) and pause when headphones are unplugged. `tauri-plugin-media-session` is a possible
+shortcut; check its source first, otherwise write our own (~300 lines of Kotlin).
+
+### 3.4 Files
+- Import from the system picker: Android returns `content://` URIs, so the PDF's bytes are copied
+  into the library instead of passing a path.
+- "Open with Paper Radio" for PDFs (intent filter for `application/pdf`), so a PDF from email,
+  Drive or the browser opens straight into the library.
+- Share sheet for exported audio and for opening the original PDF.
+
+### 3.5 Phone layout
+Same Svelte UI, narrow layout: chapter list and modes move into a slide-up sheet, the player bar
+sits at the bottom with bigger touch targets, the dial gets a larger drag area, safe-area insets
+for notches and gesture bars. Desktop layout unchanged.
+
+### 3.6 Check and ship to the phone
+Your own papers on a real phone, an hour of background listening with the screen off (battery,
+no stalls), then a signed release APK for sideloading. Play Store later.
+
+**Open for phase 3:** which phone to test on (speed numbers depend on it) and the minimum Android
+version (proposed: Android 8, API 26).
 
 ## The hard parts
 
