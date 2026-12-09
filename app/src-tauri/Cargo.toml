@@ -1,0 +1,22 @@
+[package]
+name = "paperradio-app"
+description = "Paper Radio desktop app."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "paperradio_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { workspace = true, features = [] }
+
+[dependencies]
+paperradio-core = { workspace = true, features = ["playback"] }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri = { workspace = true, features = [] }
+tauri-plugin-dialog.workspace = true

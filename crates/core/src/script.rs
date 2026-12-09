@@ -11,14 +11,64 @@ use crate::structure::{Paper, Paragraph, Section, SectionKind};
 pub const MAX_SENTENCE_CHARS: usize = 350;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "sections", rename_all = "lowercase")]
 pub enum Mode {
     /// Whole paper, without front matter, references, acknowledgements and appendices.
     Full,
     /// About five minutes: abstract, end of the introduction, figure and
     /// table captions, and the conclusion.
     Skim,
+    /// The paper's argument in a fraction of the time: the abstract, the
+    /// end of the introduction, the first sentence of every paragraph
+    /// (its topic sentence; only the first paragraph of background and
+    /// related work) and the conclusion. Nothing is reworded.
+    Summary,
     /// Only the named section kinds, e.g. methods and results.
     Sections(Vec<SectionKind>),
+}
+
+impl Mode {
+    /// Short stable name, used to remember a position per mode:
+    /// "full", "skim", "sections:methods+results".
+    pub fn key(&self) -> String {
+        match self {
+            Mode::Full => "full".into(),
+            Mode::Skim => "skim".into(),
+            Mode::Summary => "summary".into(),
+            Mode::Sections(kinds) => {
+                let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
+                format!("sections:{}", names.join("+"))
+            }
+        }
+    }
+
+    /// Inverse of [`Mode::key`].
+    pub fn from_key(key: &str) -> Option<Mode> {
+        match key {
+            "full" => Some(Mode::Full),
+            "skim" => Some(Mode::Skim),
+            "summary" => Some(Mode::Summary),
+            _ => {
+                let names = key.strip_prefix("sections:")?;
+                let kinds: Option<Vec<SectionKind>> =
+                    names.split('+').map(SectionKind::from_name).collect();
+                kinds.filter(|k| !k.is_empty()).map(Mode::Sections)
+            }
+        }
+    }
+}
+
+/// What a sentence is, so a reader view can lay it out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    /// The spoken chapter title.
+    Heading,
+    #[default]
+    Body,
+    Caption,
+    /// "Equation skipped."
+    Skipped,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -26,6 +76,11 @@ pub struct Sentence {
     pub id: usize,
     pub page: usize,
     pub text: String,
+    #[serde(default)]
+    pub role: Role,
+    /// First sentence of a paragraph.
+    #[serde(default)]
+    pub starts_paragraph: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -88,6 +143,8 @@ impl Builder<'_> {
                     id: self.next_id,
                     page: 0,
                     text,
+                    role: Role::Heading,
+                    starts_paragraph: true,
                 });
                 self.next_id += 1;
             }
@@ -110,12 +167,20 @@ impl Builder<'_> {
                     id: self.next_id,
                     page: p.page,
                     text: EQUATION_SKIPPED.into(),
+                    role: Role::Skipped,
+                    starts_paragraph: true,
                 });
                 self.next_id += 1;
             }
             return;
         }
         let cleaned = clean_for_speech(&p.text, self.opts, self.pron);
+        let role = if p.kind == BlockKind::Caption {
+            Role::Caption
+        } else {
+            Role::Body
+        };
+        let mut first = true;
         for sentence in split_sentences(&cleaned) {
             for piece in split_long(&sentence, MAX_SENTENCE_CHARS) {
                 if piece.chars().any(char::is_alphanumeric) {
@@ -123,7 +188,10 @@ impl Builder<'_> {
                         id: self.next_id,
                         page: p.page,
                         text: piece,
+                        role,
+                        starts_paragraph: first,
                     });
+                    first = false;
                     self.next_id += 1;
                 }
             }
@@ -152,6 +220,8 @@ fn excluded_from_full(kind: SectionKind) -> bool {
             | SectionKind::References
             | SectionKind::Acknowledgements
             | SectionKind::Appendix
+            | SectionKind::Contents
+            | SectionKind::Statements
     )
 }
 
@@ -194,6 +264,45 @@ pub fn build_script(
                 // Captions go after the section text so they don't interrupt it.
                 for p in captions(section) {
                     b.paragraph(p);
+                }
+            }
+        }
+        Mode::Summary => {
+            let intro_last = paper
+                .sections_of(SectionKind::Introduction)
+                .flat_map(body)
+                .filter(|p| p.kind == BlockKind::Paragraph)
+                .last()
+                .cloned();
+            for section in paper
+                .sections
+                .iter()
+                .filter(|s| !excluded_from_full(s.kind))
+            {
+                b.chapter(&section.title, section.kind, true);
+                let whole = matches!(
+                    section.kind,
+                    SectionKind::Abstract | SectionKind::Conclusion
+                );
+                // Related work: what each part is about, not every study.
+                let limit = if section.kind == SectionKind::Background {
+                    1
+                } else {
+                    usize::MAX
+                };
+                for p in body(section)
+                    .filter(|p| p.kind == BlockKind::Paragraph)
+                    .take(limit)
+                {
+                    if whole || intro_last.as_ref() == Some(p) {
+                        // The research question usually closes the introduction.
+                        b.paragraph(p);
+                    } else if let Some(first) = split_sentences(&p.text).into_iter().next() {
+                        b.paragraph(&Paragraph {
+                            text: first,
+                            ..p.clone()
+                        });
+                    }
                 }
             }
         }
@@ -269,6 +378,28 @@ mod tests {
     use super::*;
     use BlockKind::{Caption, Equation};
 
+    #[test]
+    fn modes_have_keys_and_tagged_json() {
+        assert_eq!(Mode::Full.key(), "full");
+        let m = Mode::Sections(vec![SectionKind::Methods, SectionKind::Results]);
+        assert_eq!(m.key(), "sections:methods+results");
+        assert_eq!(Mode::from_key(&m.key()), Some(m.clone()));
+        assert_eq!(Mode::from_key("skim"), Some(Mode::Skim));
+        assert_eq!(Mode::from_key("sections:"), None);
+        assert_eq!(Mode::from_key("nonsense"), None);
+        let json = serde_json::to_string(&m).unwrap();
+        assert_eq!(
+            json,
+            r#"{"kind":"sections","sections":["methods","results"]}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Mode::Skim).unwrap(),
+            r#"{"kind":"skim"}"#
+        );
+        let back: Mode = serde_json::from_str(r#"{"kind":"full"}"#).unwrap();
+        assert_eq!(back, Mode::Full);
+    }
+
     fn para(kind: BlockKind, text: &str) -> Paragraph {
         Paragraph {
             page: 1,
@@ -334,12 +465,74 @@ mod tests {
                     vec![para(BlockKind::Paragraph, "Things are deep.")],
                 ),
                 sec(
+                    "Funding",
+                    SectionKind::Statements,
+                    vec![para(BlockKind::Paragraph, "Funded by a grant.")],
+                ),
+                sec(
                     "References",
                     SectionKind::References,
                     vec![para(BlockKind::Paragraph, "[1] Someone. 2020.")],
                 ),
+                sec(
+                    "Acronyms",
+                    SectionKind::Contents,
+                    vec![para(
+                        BlockKind::Paragraph,
+                        "CNN convolutional neural network",
+                    )],
+                ),
             ],
         }
+    }
+
+    #[test]
+    fn summary_mode_reads_topic_sentences() {
+        let mut p = paper();
+        p.sections[3].paragraphs.push(para(
+            BlockKind::Paragraph,
+            "We trained it for long. It took days. Nobody slept.",
+        ));
+        let s = build_script(
+            &p,
+            &Mode::Summary,
+            &CleanOptions::default(),
+            &Pronunciations::default(),
+        );
+        let t = texts(&s);
+        let titles: Vec<&str> = t.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "Deep Things",
+                "Abstract",
+                "1 Introduction",
+                "2 Methods",
+                "3 Discussion",
+                "4 Conclusion"
+            ],
+            "statements, references and lists are left out"
+        );
+        assert_eq!(
+            t[2].1,
+            [
+                "Introduction.",
+                "Intro one.",
+                "Intro two.",
+                "We contribute X."
+            ],
+            "the last paragraph of the introduction is read whole"
+        );
+        assert_eq!(
+            t[3].1,
+            [
+                "Methods.",
+                "We used a convolutional neural network (C N N).",
+                "We trained it for long."
+            ],
+            "first sentence of each paragraph; no captions or equations"
+        );
+        assert_eq!(Mode::from_key("summary"), Some(Mode::Summary));
     }
 
     fn texts(s: &Script) -> Vec<(String, Vec<String>)> {
@@ -387,6 +580,22 @@ mod tests {
                 "Each part is long."
             ]
         );
+        let methods = &s.chapters[3].sentences;
+        let roles: Vec<Role> = methods.iter().map(|x| x.role).collect();
+        use Role::{Body, Heading, Skipped};
+        assert_eq!(
+            roles,
+            [
+                Heading,
+                Body,
+                Skipped,
+                Role::Caption,
+                Role::Caption,
+                Role::Caption
+            ]
+        );
+        let starts: Vec<bool> = methods.iter().map(|x| x.starts_paragraph).collect();
+        assert_eq!(starts, [true, true, true, true, false, false]);
         assert_eq!(
             s.acronyms.get("CNN").map(String::as_str),
             Some("convolutional neural network")

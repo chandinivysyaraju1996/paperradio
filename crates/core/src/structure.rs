@@ -23,11 +23,16 @@ pub enum SectionKind {
     References,
     Acknowledgements,
     Appendix,
+    /// Table of contents, lists of figures and tables, acronyms, glossary.
+    Contents,
+    /// Funding, author contributions, competing interests, data
+    /// availability, ethics and other declarations.
+    Statements,
     Other,
 }
 
 impl SectionKind {
-    pub const ALL: [SectionKind; 12] = [
+    pub const ALL: [SectionKind; 14] = [
         SectionKind::Front,
         SectionKind::Abstract,
         SectionKind::Introduction,
@@ -39,6 +44,8 @@ impl SectionKind {
         SectionKind::References,
         SectionKind::Acknowledgements,
         SectionKind::Appendix,
+        SectionKind::Contents,
+        SectionKind::Statements,
         SectionKind::Other,
     ];
 
@@ -55,6 +62,8 @@ impl SectionKind {
             SectionKind::References => "references",
             SectionKind::Acknowledgements => "acknowledgements",
             SectionKind::Appendix => "appendix",
+            SectionKind::Contents => "contents",
+            SectionKind::Statements => "statements",
             SectionKind::Other => "other",
         }
     }
@@ -96,7 +105,8 @@ impl Paper {
 }
 
 static NUMBERING: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*(?:(\d+(?:\.\d+)*)\.?|([IVX]+)\.|([A-H])(?:\.\d+)*\.)\s+").unwrap()
+    // "2.1", "IV.", "A." and appendix numbers like "B.3".
+    Regex::new(r"^\s*(?:(\d+(?:\.\d+)*)\.?|([IVX]+)\.|([A-H](?:\.\d+)+)\.?|([A-H])\.)\s+").unwrap()
 });
 static ABSTRACT_LEAD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?i:abstract)\s*[.:—–-]?\s*").unwrap());
@@ -107,6 +117,7 @@ pub fn strip_numbering(title: &str) -> (String, u8) {
         Some(c) => {
             let level = c
                 .get(1)
+                .or_else(|| c.get(3))
                 .map(|m| m.as_str().split('.').count() as u8)
                 .unwrap_or(1);
             (title[c.get(0).unwrap().end()..].trim().to_string(), level)
@@ -115,12 +126,93 @@ pub fn strip_numbering(title: &str) -> (String, u8) {
     }
 }
 
-/// Maps a heading to a section kind using common section names.
+/// Maps a heading to a section kind using common section names, including
+/// the back-matter statements journals require and the lists a thesis has.
 pub fn classify_heading(title: &str) -> SectionKind {
     let (t, _) = strip_numbering(title);
     let t = t.to_lowercase();
+    let t = t.trim_end_matches([':', '.']).trim();
     let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
-    if has(&["abstract"]) {
+    let is = |words: &[&str]| words.contains(&t);
+    if has(&[
+        "funding",
+        "author contribution",
+        "authors' contribution",
+        "authors contribution",
+        "contributions of authors",
+        "competing interest",
+        "conflict of interest",
+        "conflicts of interest",
+        "declaration of interest",
+        "data availability",
+        "code availability",
+        "availability of data",
+        "data and code availability",
+        "ethics",
+        "ethical approval",
+        "consent for publication",
+        "consent to participate",
+        "informed consent",
+        "credit authorship",
+        "declaration of authorship",
+        "declaration of generative",
+        "statutory declaration",
+        "eidesstattliche",
+        "selbstständigkeitserklärung",
+        "erklärung",
+        "reporting summary",
+        "additional information",
+        "author information",
+        "inclusion and diversity",
+    ]) || is(&[
+        "declarations",
+        "declaration",
+        "disclosures",
+        "financial support",
+    ]) {
+        SectionKind::Statements
+    } else if has(&[
+        "table of contents",
+        "list of figures",
+        "list of tables",
+        "list of abbreviations",
+        "list of symbols",
+        "list of acronyms",
+        "list of publications",
+        "inhaltsverzeichnis",
+        "abbildungsverzeichnis",
+        "tabellenverzeichnis",
+        "abkürzungsverzeichnis",
+    ]) || is(&[
+        "contents",
+        "abbreviations",
+        "acronyms",
+        "nomenclature",
+        "glossary",
+        "index",
+        "symbols",
+    ]) {
+        SectionKind::Contents
+    } else if is(&["keywords", "key words", "index terms"]) {
+        SectionKind::Front
+    } else if has(&["abstract"])
+        || is(&[
+            "summary",
+            "author summary",
+            "lay summary",
+            "plain language summary",
+            "executive summary",
+            "highlights",
+            "research highlights",
+            "significance",
+            "significance statement",
+            "in brief",
+            "synopsis",
+            "key points",
+            "zusammenfassung",
+            "kurzfassung",
+        ])
+    {
         SectionKind::Abstract
     } else if has(&["introduction"]) {
         SectionKind::Introduction
@@ -129,13 +221,29 @@ pub fn classify_heading(title: &str) -> SectionKind {
         "bibliography",
         "works cited",
         "literature cited",
+        "literaturverzeichnis",
     ]) {
         SectionKind::References
-    } else if has(&["acknowledg"]) {
+    } else if has(&["acknowledg", "danksagung"]) {
         SectionKind::Acknowledgements
-    } else if has(&["appendix", "supplementary", "supplemental"]) {
+    } else if has(&[
+        "appendix",
+        "appendices",
+        "supplementary",
+        "supplemental",
+        "anhang",
+    ]) {
         SectionKind::Appendix
-    } else if has(&["conclusion", "concluding", "summary and outlook"]) {
+    } else if has(&[
+        "conclusion",
+        "concluding",
+        "summary and outlook",
+        "summary and future",
+        "final remarks",
+        "closing remarks",
+        "fazit",
+    ]) || is(&["outlook", "future work"])
+    {
         SectionKind::Conclusion
     } else if has(&["result", "experiment", "evaluation", "findings"]) {
         SectionKind::Results
@@ -161,6 +269,11 @@ pub fn classify_heading(title: &str) -> SectionKind {
     } else {
         SectionKind::Other
     }
+}
+
+/// "2.6 Summary": numbered below the top level.
+fn numbered_sub(title: &str) -> bool {
+    strip_numbering(title).1 >= 2
 }
 
 fn normalize_title(t: &str) -> String {
@@ -202,6 +315,7 @@ pub fn build_paper(blocks: Vec<Block>, outline: &[String]) -> Paper {
     let mut top_kind = SectionKind::Front;
     let mut seen_references = false;
     let mut seen_results = false;
+    let mut seen_intro = false;
 
     for (i, block) in blocks.into_iter().enumerate() {
         if Some(i) == title_idx {
@@ -214,6 +328,47 @@ pub fn build_paper(blocks: Vec<Block>, outline: &[String]) -> Paper {
             let (_, mut level) = strip_numbering(&block.text);
             let numbered = NUMBERING.is_match(&block.text);
             let mut kind = classify_heading(&block.text);
+            // "Summary" after the paper has started: a chapter summary
+            // (subsection) or a closing summary, not the abstract.
+            if kind == SectionKind::Abstract
+                && seen_intro
+                && !block.text.to_lowercase().contains("abstract")
+            {
+                kind = if level >= 2 || numbered_sub(&block.text) {
+                    SectionKind::Other
+                } else {
+                    SectionKind::Conclusion
+                };
+            }
+            // After the references: supplementary material, except the
+            // statements, lists and (Nature-style) methods that journals
+            // place there.
+            if seen_references
+                && !matches!(
+                    kind,
+                    SectionKind::References
+                        | SectionKind::Acknowledgements
+                        | SectionKind::Statements
+                        | SectionKind::Contents
+                        | SectionKind::Methods
+                        | SectionKind::Appendix
+                        | SectionKind::Other
+                )
+                || (kind == SectionKind::Methods && top_kind == SectionKind::Appendix)
+            {
+                kind = SectionKind::Appendix;
+            }
+            // "C.4 Training Data" inside an appendix stays in the appendix.
+            if seen_references
+                && top_kind == SectionKind::Appendix
+                && level >= 2
+                && !matches!(
+                    kind,
+                    SectionKind::Statements | SectionKind::Contents | SectionKind::References
+                )
+            {
+                kind = SectionKind::Appendix;
+            }
             if kind == SectionKind::Other {
                 if seen_references {
                     kind = SectionKind::Appendix;
@@ -244,6 +399,15 @@ pub fn build_paper(blocks: Vec<Block>, outline: &[String]) -> Paper {
             }
             if kind == SectionKind::Results {
                 seen_results = true;
+            }
+            if matches!(
+                kind,
+                SectionKind::Introduction
+                    | SectionKind::Background
+                    | SectionKind::Methods
+                    | SectionKind::Results
+            ) {
+                seen_intro = true;
             }
             if level <= 1 {
                 top_kind = kind;
@@ -314,7 +478,89 @@ mod tests {
             ("Data Collection".into(), 2)
         );
         assert_eq!(strip_numbering("IV. RESULTS"), ("RESULTS".into(), 1));
+        assert_eq!(strip_numbering("B.3 Chroma"), ("Chroma".into(), 2));
+        assert_eq!(strip_numbering("A. Proofs"), ("Proofs".into(), 1));
         assert_eq!(strip_numbering("Introduction"), ("Introduction".into(), 1));
+    }
+
+    #[test]
+    fn classifies_back_matter_lists_and_summaries() {
+        use SectionKind::*;
+        for (h, k) in [
+            ("Funding", Statements),
+            ("Author contributions", Statements),
+            ("Competing interests", Statements),
+            ("Conflict of Interest Statement", Statements),
+            ("Data availability", Statements),
+            ("Ethics approval and consent to participate", Statements),
+            ("Declarations", Statements),
+            ("Eidesstattliche Erklärung", Statements),
+            ("Contents", Contents),
+            ("Table of Contents", Contents),
+            ("List of Figures", Contents),
+            ("Acronyms", Contents),
+            ("Glossary", Contents),
+            ("Summary", Abstract),
+            ("Author summary", Abstract),
+            ("Significance", Abstract),
+            ("Highlights", Abstract),
+            ("Keywords", Front),
+            ("9.6 Concluding Remarks", Conclusion),
+            ("Summary and Outlook", Conclusion),
+            ("Bibliography", References),
+            ("Supplementary Information", Appendix),
+        ] {
+            assert_eq!(classify_heading(h), k, "{h}");
+        }
+    }
+
+    #[test]
+    fn summaries_inside_the_paper_and_material_after_references() {
+        let blocks = vec![
+            b(Heading, "A Long Thesis Title Here", 20.0),
+            b(Heading, "Summary", 14.0),
+            b(Paragraph, "We did things.", 10.0),
+            b(Heading, "1 Introduction", 14.0),
+            b(Paragraph, "Intro.", 10.0),
+            b(Heading, "1.4 Summary", 12.0),
+            b(Paragraph, "The chapter in short.", 10.0),
+            b(Heading, "2 Results", 14.0),
+            b(Paragraph, "It works.", 10.0),
+            b(Heading, "Summary", 14.0),
+            b(Paragraph, "All in all.", 10.0),
+            b(Heading, "References", 14.0),
+            b(Paragraph, "[1] A. 2020.", 10.0),
+            b(Heading, "Methods", 14.0),
+            b(Paragraph, "Nature puts methods here.", 10.0),
+            b(Heading, "A Additional Results", 14.0),
+            b(Paragraph, "More tables.", 10.0),
+            b(Heading, "A.1 Data and Methods", 12.0),
+            b(Paragraph, "Details.", 10.0),
+            b(Heading, "Competing interests", 14.0),
+            b(Paragraph, "None.", 10.0),
+        ];
+        let paper = build_paper(blocks, &[]);
+        let kinds: Vec<(String, SectionKind)> = paper
+            .sections
+            .iter()
+            .map(|s| (s.title.clone(), s.kind))
+            .collect();
+        use SectionKind::*;
+        assert_eq!(
+            kinds,
+            [
+                ("Summary".to_string(), Abstract),
+                ("1 Introduction".into(), Introduction),
+                ("1.4 Summary".into(), Introduction),
+                ("2 Results".into(), Results),
+                ("Summary".into(), Conclusion),
+                ("References".into(), References),
+                ("Methods".into(), Methods),
+                ("A Additional Results".into(), Appendix),
+                ("A.1 Data and Methods".into(), Appendix),
+                ("Competing interests".into(), Statements),
+            ]
+        );
     }
 
     #[test]

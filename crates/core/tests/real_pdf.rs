@@ -97,3 +97,78 @@ fn kokoro_speaks() {
     assert!((1.0..10.0).contains(&seconds), "{seconds}s");
     assert!(samples.iter().any(|s| s.abs() > 0.05), "audio is silent");
 }
+
+/// Plays clips instantly and silently, counting the samples.
+struct CountingOut(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl paperradio_core::player::AudioOut for CountingOut {
+    fn append(&mut self, samples: Vec<f32>, _rate: u32) {
+        self.0
+            .fetch_add(samples.len(), std::sync::atomic::Ordering::SeqCst);
+    }
+    fn queued(&self) -> usize {
+        0
+    }
+    fn set_paused(&mut self, _: bool) {}
+    fn clear(&mut self) {}
+}
+
+#[test]
+#[ignore = "needs the Kokoro voice from `paperradio setup`"]
+fn player_speaks_a_script_with_kokoro() {
+    use paperradio_core::player::{self, Command, Event, Player, Track};
+    use paperradio_core::tts::Speaker;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let data = data();
+    let model = VoiceModel::Kokoro {
+        dir: models::install_dir(&data.models(), &models::KOKORO),
+        voice: DEFAULT_KOKORO_VOICE.into(),
+    };
+    let samples = Arc::new(AtomicUsize::new(0));
+    let out_samples = samples.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let loader: player::Loader = Box::new(|m| Ok(Box::new(Voice::load(m)?) as Box<dyn Speaker>));
+    let p = Player::spawn(
+        move || Ok(CountingOut(out_samples)),
+        loader,
+        1.0,
+        move |e| {
+            let _ = tx.send(e);
+        },
+    );
+    p.send(Command::SetVoice(model));
+    let tracks: Vec<Track> = ["Methods.", "We trained a residual network.", "It worked."]
+        .iter()
+        .enumerate()
+        .map(|(i, t)| Track {
+            sentence_id: i,
+            chapter: 0,
+            text: t.to_string(),
+            chapter_start: i == 0,
+        })
+        .collect();
+    p.send(Command::Load {
+        tag: "test".into(),
+        tracks,
+        start: 0,
+        play: true,
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut finished = false;
+    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(Event::Status(s)) if s.finished => {
+                finished = true;
+                break;
+            }
+            Ok(Event::Error(e)) => panic!("player error: {e}"),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    assert!(finished, "played to the end");
+    // Three sentences of speech at 24 kHz: well over a second of audio.
+    assert!(samples.load(Ordering::SeqCst) > 24_000);
+}

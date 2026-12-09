@@ -22,11 +22,14 @@ hound.workspace = true
 pdfium-render.workspace = true
 sherpa-onnx.workspace = true
 piper-phonemize = { workspace = true, optional = true }
+rodio = { workspace = true, optional = true }
 
 [features]
 # espeak-ng phonemizer: pronounces any word. Links GPL-3.0 code (see README).
 default = ["espeak"]
 espeak = ["dep:piper-phonemize"]
+# Desktop sound output for the live player.
+playback = ["dep:rodio"]
 
 [dev-dependencies]
 tempfile.workspace = true

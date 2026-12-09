@@ -1,24 +1,26 @@
 //! `paperradio` — listen to scientific papers, fully offline.
 
-use std::collections::VecDeque;
 use std::num::NonZero;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use indicatif::{ProgressBar, ProgressStyle};
 
-use paperradio_core::audio::{self, CHAPTER_PAUSE, ChapterMark, SENTENCE_PAUSE, WavOut};
+use paperradio_core::audio::WavOut;
 use paperradio_core::clean::CleanOptions;
 use paperradio_core::layout::{BlockKind, is_two_column, reading_order, remove_running_heads};
+use paperradio_core::library::Library;
 use paperradio_core::models::{self, Asset};
 use paperradio_core::paper::{DataDir, analyze};
 use paperradio_core::pdf::PdfReader;
+use paperradio_core::player::{self, Player, RodioOut};
+use paperradio_core::render;
 use paperradio_core::script::{Mode, Script, build_script};
 use paperradio_core::structure::{Paper, SectionKind};
-use paperradio_core::tts::{DEFAULT_KOKORO_VOICE, KOKORO_VOICES, Voice, VoiceModel};
+use paperradio_core::tts::{DEFAULT_KOKORO_VOICE, KOKORO_VOICES, Speaker, Voice, VoiceModel};
 
 #[derive(Parser)]
 #[command(
@@ -52,6 +54,13 @@ enum Command {
         #[command(flatten)]
         voice: VoiceArgs,
     },
+    /// Add PDFs to the library the desktop app shows
+    Add {
+        #[arg(required = true)]
+        pdfs: Vec<PathBuf>,
+    },
+    /// List the papers in the library
+    List,
     /// Show the detected title, sections and paragraphs (for checking extraction)
     Inspect {
         pdf: PathBuf,
@@ -101,10 +110,12 @@ enum Engine {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum ModeArg {
-    /// Whole paper, without front matter, references, acknowledgements and appendices
+    /// Whole paper, without front matter, contents, references, statements and appendices
     Full,
     /// ~5 minutes: abstract, end of introduction, captions, conclusion
     Skim,
+    /// Abstract, end of introduction, first sentence of each paragraph, conclusion
+    Summary,
     /// Only the sections named with --sections
     Sections,
 }
@@ -163,6 +174,8 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Say { text, out, voice } => say(&data, &text, out.as_deref(), &voice),
+        Command::Add { pdfs } => add(&data, &pdfs),
+        Command::List => list(&data),
         Command::Inspect { pdf, lines } => inspect(&data, &pdf, lines),
         Command::Text { pdf, listen } => {
             let script = load_script(&data, &pdf, &listen)?;
@@ -244,6 +257,7 @@ fn mode_of(listen: &ListenArgs) -> Result<Mode> {
     Ok(match listen.mode {
         ModeArg::Full => Mode::Full,
         ModeArg::Skim => Mode::Skim,
+        ModeArg::Summary => Mode::Summary,
         ModeArg::Sections => {
             if listen.sections.is_empty() {
                 bail!("--mode sections needs --sections, e.g. --sections methods,results");
@@ -270,6 +284,41 @@ fn load_script(data: &DataDir, pdf: &Path, listen: &ListenArgs) -> Result<Script
         keep_citations: listen.keep_citations,
     };
     Ok(build_script(&paper, &mode, &opts, &data.pronunciations()?))
+}
+
+fn add(data: &DataDir, pdfs: &[PathBuf]) -> Result<()> {
+    let reader = reader(data)?;
+    let library = Library::new(data.clone());
+    let mut failed = 0;
+    for pdf in pdfs {
+        match library.import(&reader, pdf) {
+            Ok(meta) => println!("Added {} ({})", meta.title, meta.id),
+            Err(e) => {
+                failed += 1;
+                eprintln!("Couldn't add {}: {e:#}", pdf.display());
+            }
+        }
+    }
+    if failed > 0 {
+        bail!("{failed} file(s) weren't added");
+    }
+    Ok(())
+}
+
+fn list(data: &DataDir) -> Result<()> {
+    let entries = Library::new(data.clone()).list()?;
+    if entries.is_empty() {
+        println!("The library is empty. Add papers with `paperradio add paper.pdf`.");
+    }
+    for e in entries {
+        println!(
+            "{}  {:>3.0}%  {}",
+            e.meta.id,
+            e.progress * 100.0,
+            e.meta.title
+        );
+    }
+    Ok(())
 }
 
 fn preview(text: &str, max: usize) -> String {
@@ -406,15 +455,7 @@ fn read(
     listen: &ListenArgs,
     args: &VoiceArgs,
 ) -> Result<()> {
-    let ext = out
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_lowercase);
-    let wants_m4a = match ext.as_deref() {
-        Some("wav") => false,
-        Some("m4a") => true,
-        _ => bail!("--out must end in .wav or .m4a"),
-    };
+    render::output_is_m4a(out)?;
     let script = load_script(data, pdf, listen)?;
     eprintln!(
         "{}: {} chapters, {} sentences (about {:.0} min)",
@@ -424,69 +465,33 @@ fn read(
         minutes_estimate(&script, args.speed)
     );
     let voice = load_voice(data, args)?;
-    let rate = voice.sample_rate();
-    let wav_path = if wants_m4a {
-        out.with_extension("tmp.wav")
-    } else {
-        out.to_path_buf()
-    };
-    let mut wav = WavOut::create(&wav_path, rate)?;
-
     let bar = ProgressBar::new(script.sentence_count() as u64).with_style(
         ProgressStyle::with_template("{msg:28} [{bar:30}] {pos}/{len} sentences {eta}")
             .unwrap()
             .progress_chars("=> "),
     );
-    let start = Instant::now();
-    let mut marks = Vec::new();
-    let mut skipped = 0;
-    for (i, chapter) in script.chapters.iter().enumerate() {
-        if i > 0 {
-            wav.write(&audio::silence(CHAPTER_PAUSE, rate))?;
-        }
-        marks.push(ChapterMark {
-            start_seconds: wav.position(),
-            title: chapter.title.clone(),
-        });
-        bar.set_message(preview(&chapter.title, 28));
-        for sentence in &chapter.sentences {
-            match voice.speak(&sentence.text, args.speed) {
-                Ok(samples) => {
-                    wav.write(&samples)?;
-                    wav.write(&audio::silence(SENTENCE_PAUSE / args.speed, rate))?;
-                }
-                Err(e) => {
-                    skipped += 1;
-                    bar.println(format!("skipped sentence {}: {e}", sentence.id));
-                }
-            }
-            bar.inc(1);
-        }
-    }
+    let report = render::export(&voice, &script, args.speed, out, &mut |p| {
+        bar.set_position(p.done as u64);
+        bar.set_message(preview(&p.chapter, 28));
+        true
+    })?;
     bar.finish_and_clear();
-    let duration = wav.position();
-    wav.finish()?;
-    if wants_m4a {
-        audio::encode_m4a(&wav_path, out)?;
-        std::fs::remove_file(&wav_path)?;
-    }
-    let chapters_path = out.with_extension("chapters.txt");
-    std::fs::write(&chapters_path, audio::chapters_text(&marks))?;
-
-    let elapsed = start.elapsed().as_secs_f64();
     println!(
         "Wrote {} ({:.1} min of audio)",
         out.display(),
-        duration / 60.0
+        report.seconds / 60.0
     );
-    println!("Chapters: {}", chapters_path.display());
+    println!("Chapters: {}", report.chapters_file.display());
     println!(
         "Generated in {:.1} min — {:.2}× real time",
-        elapsed / 60.0,
-        elapsed / duration.max(0.001)
+        report.elapsed / 60.0,
+        report.elapsed / report.seconds.max(0.001)
     );
-    if skipped > 0 {
-        println!("{skipped} sentence(s) could not be spoken and were skipped");
+    if !report.skipped.is_empty() {
+        println!(
+            "{} sentence(s) could not be spoken and were skipped",
+            report.skipped.len()
+        );
     }
     Ok(())
 }
@@ -535,87 +540,53 @@ fn say(data: &DataDir, text: &str, out: Option<&Path>, args: &VoiceArgs) -> Resu
     Ok(())
 }
 
-struct Clip {
-    chapter: Option<String>,
-    text: String,
-    samples: Vec<f32>,
-}
-
 fn play(data: &DataDir, pdf: &Path, listen: &ListenArgs, args: &VoiceArgs) -> Result<()> {
     let script = load_script(data, pdf, listen)?;
     let voice = load_voice(data, args)?;
-    let rate = voice.sample_rate();
-    let speed = args.speed;
-
-    // Generate a few sentences ahead on a worker thread.
-    let (tx, rx) = mpsc::sync_channel::<Clip>(4);
-    let chapters = script.chapters.clone();
-    let worker = std::thread::spawn(move || {
-        for (i, chapter) in chapters.iter().enumerate() {
-            for (j, sentence) in chapter.sentences.iter().enumerate() {
-                let Ok(mut samples) = voice.speak(&sentence.text, speed) else {
-                    continue;
-                };
-                if j == 0 && i > 0 {
-                    let mut lead = audio::silence(CHAPTER_PAUSE, rate);
-                    lead.append(&mut samples);
-                    samples = lead;
-                }
-                samples.extend(audio::silence(SENTENCE_PAUSE / speed, rate));
-                let clip = Clip {
-                    chapter: (j == 0).then(|| chapter.title.clone()),
-                    text: sentence.text.clone(),
-                    samples,
-                };
-                if tx.send(clip).is_err() {
-                    return;
-                }
-            }
-        }
+    let tracks = player::tracks(&script);
+    let chapters: Vec<String> = script.chapters.iter().map(|c| c.title.clone()).collect();
+    let (tx, rx) = mpsc::channel();
+    // The voice is already loaded; hand it to the speech thread once.
+    let voice = std::sync::Mutex::new(Some(voice));
+    let loader: player::Loader = Box::new(move |_| {
+        let v = voice
+            .lock()
+            .unwrap()
+            .take()
+            .context("voice already in use")?;
+        Ok(Box::new(v) as Box<dyn Speaker>)
     });
-
-    let sink = rodio::DeviceSinkBuilder::open_default_sink().context("opening the audio output")?;
-    let player = rodio::Player::connect_new(sink.mixer());
-    let mut labels: VecDeque<(Option<String>, String)> = VecDeque::new();
-    let mut appended = 0usize;
-    let mut shown = 0usize;
-    let mut producing = true;
+    let p = Player::spawn(RodioOut::open, loader, args.speed, move |e| {
+        let _ = tx.send(e);
+    });
+    p.send(player::Command::SetVoice(VoiceModel::Piper {
+        dir: PathBuf::new(),
+    }));
+    p.send(player::Command::Load {
+        tag: script.title.clone(),
+        tracks: tracks.clone(),
+        start: 0,
+        play: true,
+    });
     eprintln!("Playing {} — Ctrl-C to stop", script.title);
-
-    loop {
-        if producing {
-            match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(clip) => {
-                    let channels = NonZero::new(1u16).unwrap();
-                    let sample_rate = NonZero::new(rate).context("bad sample rate")?;
-                    player.append(rodio::buffer::SamplesBuffer::new(
-                        channels,
-                        sample_rate,
-                        clip.samples,
-                    ));
-                    labels.push_back((clip.chapter, clip.text));
-                    appended += 1;
+    let mut shown: Option<usize> = None;
+    for event in rx {
+        match event {
+            player::Event::Status(s) => {
+                if s.finished {
+                    break;
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => producing = false,
+                if shown != Some(s.index) && s.index < tracks.len() {
+                    let t = &tracks[s.index];
+                    if t.chapter_start {
+                        println!("\n== {} ==", chapters[t.chapter]);
+                    }
+                    println!("  {}", t.text);
+                    shown = Some(s.index);
+                }
             }
-        } else {
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        // The clip now playing is the first one not yet finished.
-        let playing = appended - player.len();
-        while shown <= playing && shown < appended {
-            let (chapter, text) = labels.pop_front().unwrap_or_default();
-            if let Some(title) = chapter {
-                println!("\n== {title} ==");
-            }
-            println!("  {text}");
-            shown += 1;
-        }
-        if !producing && player.empty() {
-            break;
+            player::Event::Error(e) => bail!(e),
         }
     }
-    worker.join().ok();
     Ok(())
 }

@@ -8,9 +8,12 @@
 pub mod audio;
 pub mod clean;
 pub mod layout;
+pub mod library;
 pub mod models;
 pub mod paper;
 pub mod pdf;
+pub mod player;
+pub mod render;
 pub mod script;
 pub mod sentences;
 pub mod structure;

@@ -74,6 +74,73 @@ pub fn voice_language(voice: &str) -> &'static str {
     }
 }
 
+/// Anything that turns text into mono samples. `Voice` is the real one;
+/// tests use a fake so the player can be checked without a model.
+pub trait Speaker: Send {
+    fn sample_rate(&self) -> u32;
+    fn speak(&self, text: &str, speed: f32) -> Result<Vec<f32>>;
+}
+
+impl Speaker for Voice {
+    fn sample_rate(&self) -> u32 {
+        Voice::sample_rate(self)
+    }
+
+    fn speak(&self, text: &str, speed: f32) -> Result<Vec<f32>> {
+        Voice::speak(self, text, speed)
+    }
+}
+
+/// A voice choice as the app and settings describe it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    Kokoro,
+    Piper,
+}
+
+/// Where a voice's files live once installed.
+pub fn voice_model(models_dir: &Path, engine: &Engine, voice: &str) -> VoiceModel {
+    match engine {
+        Engine::Kokoro => VoiceModel::Kokoro {
+            dir: crate::models::install_dir(models_dir, &crate::models::KOKORO),
+            voice: voice.to_string(),
+        },
+        Engine::Piper => VoiceModel::Piper {
+            dir: crate::models::install_dir(models_dir, &crate::models::PIPER_LESSAC),
+        },
+    }
+}
+
+/// The model download an engine needs.
+pub fn engine_asset(engine: &Engine) -> crate::models::Asset {
+    match engine {
+        Engine::Kokoro => crate::models::KOKORO,
+        Engine::Piper => crate::models::PIPER_LESSAC,
+    }
+}
+
+/// Human description of a Kokoro voice id, e.g. "af_heart" → ("Heart", "American", "female").
+pub fn describe_voice(voice: &str) -> (String, &'static str, &'static str) {
+    let (prefix, name) = voice.split_once('_').unwrap_or(("", voice));
+    let accent = if prefix.starts_with('b') {
+        "British"
+    } else {
+        "American"
+    };
+    let gender = if prefix.ends_with('m') {
+        "male"
+    } else {
+        "female"
+    };
+    let mut chars = name.chars();
+    let pretty = chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default();
+    (pretty, accent, gender)
+}
+
 #[derive(Clone, Debug)]
 pub enum VoiceModel {
     Kokoro { dir: PathBuf, voice: String },
@@ -224,6 +291,18 @@ fn phonemize_into(text: &str, _lang: &str, _config: &mut GenerationConfig) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn describes_voices() {
+        assert_eq!(
+            describe_voice("af_heart"),
+            ("Heart".to_string(), "American", "female")
+        );
+        assert_eq!(
+            describe_voice("bm_lewis"),
+            ("Lewis".to_string(), "British", "male")
+        );
+    }
 
     #[test]
     fn voice_names_map_to_ids() {

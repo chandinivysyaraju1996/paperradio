@@ -75,8 +75,59 @@ fn in_margin(line: &Line, page: &Page) -> bool {
     line.y0 >= page.height - band || line.y1 <= band
 }
 
-/// Removes page numbers, arXiv side stamps and running headers/footers
-/// (margin lines that repeat, ignoring digits, on many pages).
+static LEADER_ENTRY: LazyLock<Regex> = LazyLock::new(|| {
+    // "2.1 Metrics . . . . . 5" or "Metrics ……… 5": a contents entry.
+    Regex::new(r"(?:\.\s*){4,}\s*[0-9ivxlc]{1,5}\s*$|…{2,}\s*[0-9ivxlc]{1,5}\s*$").unwrap()
+});
+static BARE_PAGE_NUMBER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^\s*(?:\d{1,4}|[ivxlc]{1,6})\s*$").unwrap());
+static CHAPTER_WORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:chapter|part|section)\s+\S+\s*[.:]?\s*").unwrap());
+
+/// A table of contents or list of figures/tables: mostly entries ending in
+/// dot leaders and page numbers, or bare page numbers.
+pub fn is_contents_page(page: &Page) -> bool {
+    // Dot leaders are required: a numeric table also has many bare numbers.
+    let leaders = page
+        .lines
+        .iter()
+        .filter(|l| LEADER_ENTRY.is_match(&l.text))
+        .count();
+    let numbers = page
+        .lines
+        .iter()
+        .filter(|l| BARE_PAGE_NUMBER.is_match(&l.text))
+        .count();
+    leaders >= 4 && (leaders + numbers) * 10 >= page.lines.len() * 3
+}
+
+/// Drops whole contents pages (table of contents, lists of figures and tables).
+pub fn remove_contents_pages(pages: &mut [Page]) {
+    for page in pages.iter_mut() {
+        if is_contents_page(page) {
+            page.lines.clear();
+        }
+    }
+}
+
+/// Text of a heading for comparison: no numbering, "Chapter 2", case or
+/// punctuation.
+fn heading_key(text: &str) -> String {
+    let t = CHAPTER_WORD.replace(text.trim(), "");
+    let t = NUMBERING_PREFIX.replace(&t, "");
+    t.to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Removes page numbers, arXiv side stamps and running headers/footers:
+/// margin lines that repeat (ignoring digits) on several pages, or that
+/// repeat a real heading found elsewhere, like a thesis printing the chapter
+/// title at the top of each of its pages.
 pub fn remove_running_heads(pages: &mut [Page]) {
     let mut counts: HashMap<String, usize> = HashMap::new();
     for page in pages.iter() {
@@ -88,8 +139,24 @@ pub fn remove_running_heads(pages: &mut [Page]) {
             }
         }
     }
-    let threshold = ((pages.len() as f32) * 0.4).ceil().max(2.0) as usize;
+    // In long documents a header that repeats on five pages is a header.
+    let threshold = ((pages.len() as f32) * 0.4).ceil().clamp(2.0, 5.0) as usize;
     let repeats_enough = pages.len() >= 3;
+
+    // Headings: lines clearly larger than the body text, outside the margins.
+    let all: Vec<Line> = pages.iter().flat_map(|p| p.lines.iter().cloned()).collect();
+    let body = body_font_size(&all);
+    let mut headings = std::collections::HashSet::new();
+    for page in pages.iter() {
+        for line in &page.lines {
+            if line.font_size >= body * 1.15 && !in_margin(line, page) {
+                let key = heading_key(&line.text);
+                if key.chars().filter(|c| c.is_alphabetic()).count() >= 3 {
+                    headings.insert(key);
+                }
+            }
+        }
+    }
 
     for page in pages.iter_mut() {
         let (height, width) = (page.height, page.width);
@@ -107,6 +174,10 @@ pub fn remove_running_heads(pages: &mut [Page]) {
                 return true;
             }
             if PAGE_NUMBER.is_match(&line.text) {
+                return false;
+            }
+            let small = line.font_size < body * 1.15;
+            if small && headings.contains(&heading_key(&line.text)) {
                 return false;
             }
             let key = margin_key(&line.text);
@@ -539,6 +610,7 @@ fn merge_split_paragraphs(blocks: Vec<Block>) -> Vec<Block> {
 /// Full layout pipeline for a document: running heads removed, each page in
 /// reading order, then grouped into blocks.
 pub fn layout_document(mut pages: Vec<Page>) -> Vec<Block> {
+    remove_contents_pages(&mut pages);
     remove_running_heads(&mut pages);
     let ordered: Vec<Line> = pages.iter().flat_map(reading_order).collect();
     group_blocks(&ordered)
@@ -665,6 +737,78 @@ mod tests {
         assert!(!is_two_column(&p));
         let order: Vec<String> = reading_order(&p).into_iter().map(|l| l.text).collect();
         assert_eq!(order, ["first", "second"]);
+    }
+
+    #[test]
+    fn drops_contents_pages_but_not_numeric_tables() {
+        let mut lines = vec![line(0, 72.0, 300.0, 700.0, "Contents", 20.0)];
+        lines.push(line(0, 72.0, 200.0, 670.0, "1 Introduction", 11.0));
+        lines.push(line(0, 500.0, 510.0, 670.0, "1", 11.0));
+        for i in 0..6 {
+            lines.push(line(
+                0,
+                72.0,
+                520.0,
+                650.0 - 15.0 * i as f32,
+                &format!("2.{i} Some section . . . . . . . . . . {}", i + 3),
+                11.0,
+            ));
+        }
+        let contents = page(0, lines);
+        assert!(is_contents_page(&contents));
+
+        let table: Vec<Line> = (0..12)
+            .map(|i| {
+                line(
+                    1,
+                    300.0,
+                    320.0,
+                    700.0 - 14.0 * i as f32,
+                    &format!("{}", 90 + i),
+                    10.0,
+                )
+            })
+            .collect();
+        assert!(!is_contents_page(&page(1, table)));
+
+        let mut pages = vec![contents];
+        remove_contents_pages(&mut pages);
+        assert!(pages[0].lines.is_empty());
+    }
+
+    #[test]
+    fn removes_running_heads_that_repeat_a_chapter_heading() {
+        // A4 page: 842 pt tall; the top 8% band starts at y ≈ 775.
+        let body = |p: usize, top: f32, t: &str| line(p, 72.0, 520.0, top, t, 11.0);
+        let mut first = vec![line(0, 72.0, 300.0, 700.0, "2 Background", 20.0)];
+        let mut second = vec![body(1, 800.0, "2 Background")];
+        for i in 0..20 {
+            first.push(body(
+                0,
+                650.0 - 14.0 * i as f32,
+                "Body text of the chapter goes on here.",
+            ));
+            second.push(body(
+                1,
+                700.0 - 14.0 * i as f32,
+                "More body text of the chapter here.",
+            ));
+        }
+        // An ordinary margin line that only appears once stays.
+        second.push(body(1, 30.0, "Draft for review only"));
+        let mut pages = vec![page(0, first), page(1, second)];
+        remove_running_heads(&mut pages);
+        assert_eq!(
+            pages[0].lines[0].text, "2 Background",
+            "the real heading stays"
+        );
+        assert!(pages[1].lines.iter().all(|l| l.text != "2 Background"));
+        assert!(
+            pages[1]
+                .lines
+                .iter()
+                .any(|l| l.text == "Draft for review only")
+        );
     }
 
     #[test]
