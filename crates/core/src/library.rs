@@ -5,6 +5,7 @@
 //! <data>/papers/<id>/sections.json  detected sections
 //! <data>/papers/<id>/meta.json      title, file name, when it was added
 //! <data>/papers/<id>/state.json     where you stopped, per listening mode
+//! <data>/papers/<id>/notes.json     bookmarks and dictated notes
 //! <data>/settings.json              voice, speed, citations
 //! ```
 
@@ -16,6 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::notes::{self, Anchor, Note, NoteKind};
 use crate::paper::{DataDir, analyze, read_json, write_json};
 use crate::pdf::PdfReader;
 use crate::structure::Paper;
@@ -209,6 +211,69 @@ impl Library {
         self.save_state(id, &state)
     }
 
+    /// The paper's notes in reading order.
+    pub fn notes(&self, id: &str) -> Result<Vec<Note>> {
+        check_id(id)?;
+        let path = self.data.paper(id).join("notes.json");
+        if !path.exists() {
+            return Ok(vec![]);
+        }
+        let mut list: Vec<Note> = read_json(&path)?;
+        notes::sort(&mut list);
+        Ok(list)
+    }
+
+    fn save_notes(&self, id: &str, list: &[Note]) -> Result<()> {
+        check_id(id)?;
+        write_json(&self.data.paper(id).join("notes.json"), &list)
+    }
+
+    /// Adds a bookmark (empty `text`) or a dictated note at `anchor`.
+    pub fn add_note(
+        &self,
+        id: &str,
+        kind: NoteKind,
+        text: &str,
+        mode_key: &str,
+        anchor: Anchor,
+    ) -> Result<Note> {
+        let mut list = self.notes(id)?;
+        let note = Note {
+            id: list.iter().map(|n| n.id).max().unwrap_or(0) + 1,
+            kind,
+            created: now(),
+            text: text.trim().to_string(),
+            quote: anchor.quote,
+            chapter: anchor.chapter,
+            section: anchor.section,
+            page: anchor.page,
+            mode: mode_key.to_string(),
+            index: anchor.index,
+        };
+        list.push(note.clone());
+        self.save_notes(id, &list)?;
+        Ok(note)
+    }
+
+    /// Replaces a note's text (to fix a transcription or annotate a bookmark).
+    pub fn edit_note(&self, id: &str, note_id: u64, text: &str) -> Result<Note> {
+        let mut list = self.notes(id)?;
+        let note = list
+            .iter_mut()
+            .find(|n| n.id == note_id)
+            .context("That note no longer exists")?;
+        note.text = text.trim().to_string();
+        let updated = note.clone();
+        self.save_notes(id, &list)?;
+        Ok(updated)
+    }
+
+    pub fn delete_note(&self, id: &str, note_id: u64) -> Result<()> {
+        let mut list = self.notes(id)?;
+        list.retain(|n| n.id != note_id);
+        self.save_notes(id, &list)
+    }
+
     pub fn delete(&self, id: &str) -> Result<()> {
         check_id(id)?;
         let dir = self.data.paper(id);
@@ -374,5 +439,46 @@ mod tests {
             sections: vec![],
         };
         assert_eq!(title_for(&paper, "resnet.pdf"), "resnet");
+    }
+
+    #[test]
+    fn notes_are_added_edited_sorted_and_deleted() {
+        let (_dir, lib) = library();
+        let id = "0123456789abcdef";
+        std::fs::create_dir_all(lib.data().paper(id)).unwrap();
+        assert!(lib.notes(id).unwrap().is_empty());
+        let at = |page: usize, quote: &str| Anchor {
+            quote: quote.into(),
+            chapter: "1 Introduction".into(),
+            section: crate::structure::SectionKind::Introduction,
+            page,
+            index: page * 10,
+        };
+        let late = lib
+            .add_note(
+                id,
+                NoteKind::Dictation,
+                "  Check this. ",
+                "full",
+                at(4, "Late."),
+            )
+            .unwrap();
+        let early = lib
+            .add_note(id, NoteKind::Bookmark, "", "skim", at(1, "Early."))
+            .unwrap();
+        assert_eq!((late.id, early.id), (1, 2));
+        assert_eq!(late.text, "Check this.");
+        let list = lib.notes(id).unwrap();
+        assert_eq!(
+            list.iter().map(|n| n.id).collect::<Vec<_>>(),
+            [2, 1],
+            "page order"
+        );
+        lib.edit_note(id, 2, "Why 34 layers?").unwrap();
+        assert_eq!(lib.notes(id).unwrap()[0].text, "Why 34 layers?");
+        lib.delete_note(id, 1).unwrap();
+        assert_eq!(lib.notes(id).unwrap().len(), 1);
+        assert!(lib.edit_note(id, 1, "x").is_err());
+        assert!(lib.notes("../etc").is_err());
     }
 }

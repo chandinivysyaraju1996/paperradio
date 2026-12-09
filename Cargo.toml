@@ -24,6 +24,7 @@ directories = "6.0.0"
 clap = { version = "4.6.10", features = ["derive"] }
 hound = "3.5.1"
 rodio = "0.23.0"
+cpal = "0.18.2"
 pdfium-render = { version = "=0.9.6", default-features = false, features = ["pdfium_8125", "thread_safe"] }
 sherpa-onnx = "=2.0.3"
 piper-phonemize = "=1.6.1"

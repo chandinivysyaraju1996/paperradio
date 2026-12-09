@@ -16,8 +16,14 @@ export const backend: Backend = {
     if (!picked) return [];
     return Array.isArray(picked) ? picked : [picked];
   },
-  pickSavePath: (defaultName) =>
-    save({ defaultPath: defaultName, filters: [{ name: "Audio", extensions: ["m4a", "wav"] }] }),
+  pickSavePath: (defaultName, kind) =>
+    save({
+      defaultPath: defaultName,
+      filters:
+        kind === "markdown"
+          ? [{ name: "Markdown", extensions: ["md"] }]
+          : [{ name: "Audio", extensions: ["m4a", "wav"] }],
+    }),
   confirm: (message, okLabel) => ask(message, { kind: "warning", okLabel, cancelLabel: "Cancel" }),
   onFileDrop: (drop, hover) =>
     getCurrentWebview().onDragDropEvent((e) => {

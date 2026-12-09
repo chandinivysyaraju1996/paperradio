@@ -121,3 +121,34 @@ export interface RenderReport {
   skipped: [number, string][];
   chapters: { start_seconds: number; title: string }[];
 }
+
+export type NoteKind = "bookmark" | "dictation";
+
+export interface Note {
+  id: number;
+  kind: NoteKind;
+  created: number;
+  text: string;
+  quote: string;
+  chapter: string;
+  section: SectionKind;
+  page: number;
+  mode: string;
+  index: number;
+}
+
+/** A note plus where its sentence is in the mode being listened to. */
+export interface NoteView extends Note {
+  at: number | null;
+}
+
+export interface DictationStatus {
+  installed: boolean;
+  downloading: boolean;
+  size: number;
+}
+
+export interface Progress {
+  done: number;
+  total: number;
+}

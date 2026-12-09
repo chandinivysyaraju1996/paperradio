@@ -8,6 +8,8 @@
 //! - `setup-progress`  { id, done, total } while models download
 //! - `export-progress` { done, total, chapter } while exporting audio
 //! - `export-done`     the export report; `export-error` a message
+//! - `dictation-setup`  { done, total } while the dictation model downloads
+//! - `dictation-level`  microphone loudness 0–1 while recording
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -18,12 +20,15 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use paperradio_core::asr::{self, Parakeet, Transcriber};
 use paperradio_core::clean::{CleanOptions, clean_for_speech};
 use paperradio_core::library::{Library, LibraryEntry, PaperMeta, Position, Settings, check_id};
 use paperradio_core::models;
+use paperradio_core::notes::{self, Note, NoteKind};
 use paperradio_core::paper::DataDir;
 use paperradio_core::pdf::PdfReader;
 use paperradio_core::player::{self, Command, Event, Player, RodioOut, Track};
+use paperradio_core::record::Recorder;
 use paperradio_core::render::{self, RenderProgress};
 use paperradio_core::script::{Mode, Script, build_script};
 use paperradio_core::structure::SectionKind;
@@ -43,6 +48,19 @@ struct AppState {
     setting_up: AtomicBool,
     exporting: Arc<AtomicBool>,
     cancel_export: Arc<AtomicBool>,
+    /// The dictation model, loaded on first use and kept.
+    transcriber: Arc<Mutex<Option<Parakeet>>>,
+    dictation: Mutex<Option<Dictation>>,
+    downloading_dictation: AtomicBool,
+}
+
+/// A dictated note being recorded.
+struct Dictation {
+    recorder: Recorder,
+    id: String,
+    mode: Mode,
+    index: usize,
+    recording: Arc<AtomicBool>,
 }
 
 /// Runs `f` on a blocking thread with the app state, turning errors into
@@ -498,6 +516,255 @@ async fn say(app: AppHandle, text: Option<String>) -> CmdResult<()> {
     .await
 }
 
+// ------------------------------------------------------------------ notes
+
+/// A note plus where its sentence is in the mode being listened to.
+#[derive(Serialize)]
+struct NoteView {
+    #[serde(flatten)]
+    note: Note,
+    /// Sentence index in the current mode, if this mode reads that part.
+    at: Option<usize>,
+}
+
+fn note_views(lib: &Library, id: &str, mode: &Mode) -> Result<Vec<NoteView>> {
+    let script = script_for(lib, id, mode)?;
+    let key = mode.key();
+    Ok(lib
+        .notes(id)?
+        .into_iter()
+        .map(|note| NoteView {
+            at: notes::locate(&script, &key, &note),
+            note,
+        })
+        .collect())
+}
+
+#[tauri::command]
+async fn list_notes(app: AppHandle, id: String, mode: Mode) -> CmdResult<Vec<NoteView>> {
+    blocking(app, move |_, st| note_views(&st.library, &id, &mode)).await
+}
+
+fn add_note(
+    lib: &Library,
+    id: &str,
+    mode: &Mode,
+    index: usize,
+    kind: NoteKind,
+    text: &str,
+) -> Result<NoteView> {
+    let script = script_for(lib, id, mode)?;
+    let anchor = notes::anchor(&script, index).context("That sentence isn't in this paper")?;
+    let note = lib.add_note(id, kind, text, &mode.key(), anchor)?;
+    Ok(NoteView {
+        at: Some(index),
+        note,
+    })
+}
+
+#[tauri::command]
+async fn add_bookmark(app: AppHandle, id: String, mode: Mode, index: usize) -> CmdResult<NoteView> {
+    blocking(app, move |_, st| {
+        add_note(&st.library, &id, &mode, index, NoteKind::Bookmark, "")
+    })
+    .await
+}
+
+#[tauri::command]
+async fn edit_note(app: AppHandle, id: String, note_id: u64, text: String) -> CmdResult<Note> {
+    blocking(app, move |_, st| st.library.edit_note(&id, note_id, &text)).await
+}
+
+#[tauri::command]
+async fn delete_note(app: AppHandle, id: String, note_id: u64) -> CmdResult<()> {
+    blocking(app, move |_, st| st.library.delete_note(&id, note_id)).await
+}
+
+#[tauri::command]
+async fn notes_markdown(app: AppHandle, id: String) -> CmdResult<String> {
+    blocking(app, move |_, st| {
+        let meta = st.library.meta(&id)?;
+        Ok(notes::to_markdown(
+            &meta,
+            &st.library.notes(&id)?,
+            library_now(),
+        ))
+    })
+    .await
+}
+
+/// Writes the notes as Markdown to `path` (adds `.md` if missing).
+#[tauri::command]
+async fn export_notes(app: AppHandle, id: String, path: String) -> CmdResult<String> {
+    blocking(app, move |_, st| {
+        let meta = st.library.meta(&id)?;
+        let md = notes::to_markdown(&meta, &st.library.notes(&id)?, library_now());
+        let mut out = PathBuf::from(path);
+        if out.extension().is_none() {
+            out.set_extension("md");
+        }
+        std::fs::write(&out, md).with_context(|| format!("writing {}", out.display()))?;
+        Ok(out.display().to_string())
+    })
+    .await
+}
+
+fn library_now() -> u64 {
+    paperradio_core::library::now()
+}
+
+// -------------------------------------------------------------- dictation
+
+#[derive(Serialize)]
+struct DictationStatus {
+    installed: bool,
+    downloading: bool,
+    size: u64,
+}
+
+#[tauri::command]
+async fn dictation_status(app: AppHandle) -> CmdResult<DictationStatus> {
+    blocking(app, |_, st| {
+        Ok(DictationStatus {
+            installed: asr::is_installed(&st.library.data().models()),
+            downloading: st.downloading_dictation.load(Ordering::SeqCst),
+            size: asr::download_size(),
+        })
+    })
+    .await
+}
+
+#[derive(Clone, Serialize)]
+struct Progress {
+    done: u64,
+    total: u64,
+}
+
+/// Downloads the dictation model (one time, 671 MB).
+#[tauri::command]
+async fn setup_dictation(app: AppHandle) -> CmdResult<()> {
+    blocking(app, |app, st| {
+        if st.downloading_dictation.swap(true, Ordering::SeqCst) {
+            bail!("The dictation model is already downloading");
+        }
+        let mut last = 0u64;
+        let result = asr::install(&st.library.data().models(), &mut |done, total| {
+            if done - last >= 1 << 20 || done == total {
+                last = done;
+                let _ = app.emit("dictation-setup", Progress { done, total });
+            }
+        });
+        st.downloading_dictation.store(false, Ordering::SeqCst);
+        result
+    })
+    .await
+}
+
+/// Loads the dictation model in the background if it isn't loaded yet, so it
+/// is ready by the time the user stops talking.
+fn warm_transcriber(st: &AppState) {
+    let slot = st.transcriber.clone();
+    let models_dir = st.library.data().models();
+    std::thread::spawn(move || {
+        let mut guard = slot.lock().unwrap();
+        if guard.is_none() {
+            match Parakeet::load(&models_dir) {
+                Ok(m) => *guard = Some(m),
+                Err(e) => eprintln!("dictation model: {e:#}"),
+            }
+        }
+    });
+}
+
+/// Starts recording a note for the sentence at `index`. The UI pauses
+/// playback first so the microphone doesn't hear the voice.
+#[tauri::command]
+async fn start_dictation(app: AppHandle, id: String, mode: Mode, index: usize) -> CmdResult<()> {
+    blocking(app, move |app, st| {
+        check_id(&id)?;
+        if !asr::is_installed(&st.library.data().models()) {
+            bail!("The dictation model isn't downloaded yet");
+        }
+        let mut slot = st.dictation.lock().unwrap();
+        if slot.is_some() {
+            bail!("Already recording");
+        }
+        warm_transcriber(st);
+        let recorder = Recorder::start()?;
+        let recording = Arc::new(AtomicBool::new(true));
+        let (meter, flag, app) = (recorder.meter(), recording.clone(), app.clone());
+        std::thread::spawn(move || {
+            while flag.load(Ordering::SeqCst) {
+                let _ = app.emit("dictation-level", meter.level());
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            }
+        });
+        *slot = Some(Dictation {
+            recorder,
+            id,
+            mode,
+            index,
+            recording,
+        });
+        Ok(())
+    })
+    .await
+}
+
+fn take_dictation(st: &AppState) -> Option<Dictation> {
+    let d = st.dictation.lock().unwrap().take();
+    if let Some(d) = &d {
+        d.recording.store(false, Ordering::SeqCst);
+    }
+    d
+}
+
+/// Stops recording, transcribes and saves the note. Returns `None` when
+/// there was nothing to keep (too short or silent).
+#[tauri::command]
+async fn stop_dictation(app: AppHandle) -> CmdResult<Option<NoteView>> {
+    blocking(app, |_, st| {
+        let d = take_dictation(st).context("Not recording")?;
+        let recording = d.recorder.stop()?;
+        if recording.seconds() < 0.4 || asr::is_silent(&recording.samples) {
+            return Ok(None);
+        }
+        warm_transcriber(st);
+        let text = {
+            let guard = st.transcriber.lock().unwrap();
+            let model = match guard.as_ref() {
+                Some(m) => m,
+                None => bail!("The dictation model couldn't be loaded"),
+            };
+            model.transcribe(recording.sample_rate, &recording.samples)?
+        };
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        add_note(
+            &st.library,
+            &d.id,
+            &d.mode,
+            d.index,
+            NoteKind::Dictation,
+            &text,
+        )
+        .map(Some)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn cancel_dictation(app: AppHandle) -> CmdResult<()> {
+    blocking(app, |_, st| {
+        if let Some(d) = take_dictation(st) {
+            let _ = d.recorder.stop();
+        }
+        Ok(())
+    })
+    .await
+}
+
 // --------------------------------------------------------------- settings
 
 #[tauri::command]
@@ -660,6 +927,9 @@ pub fn run() {
             setting_up: AtomicBool::new(false),
             exporting: Arc::new(AtomicBool::new(false)),
             cancel_export: Arc::new(AtomicBool::new(false)),
+            transcriber: Arc::new(Mutex::new(None)),
+            dictation: Mutex::new(None),
+            downloading_dictation: AtomicBool::new(false),
         })
         .invoke_handler(tauri::generate_handler![
             status,
@@ -681,6 +951,17 @@ pub fn run() {
             export_audio,
             cancel_export,
             reveal,
+            list_notes,
+            add_bookmark,
+            edit_note,
+            delete_note,
+            notes_markdown,
+            export_notes,
+            dictation_status,
+            setup_dictation,
+            start_dictation,
+            stop_dictation,
+            cancel_dictation,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Paper Radio");

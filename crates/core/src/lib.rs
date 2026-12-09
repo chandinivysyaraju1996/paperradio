@@ -5,14 +5,18 @@
 //! blocks) → [`structure`] (sections) → [`script`] (cleaned sentences per
 //! listening mode, via [`clean`] and [`sentences`]) → [`tts`] + [`audio`].
 
+pub mod asr;
 pub mod audio;
 pub mod clean;
 pub mod layout;
 pub mod library;
 pub mod models;
+pub mod notes;
 pub mod paper;
 pub mod pdf;
 pub mod player;
+#[cfg(feature = "record")]
+pub mod record;
 pub mod render;
 pub mod script;
 pub mod sentences;

@@ -45,6 +45,8 @@ enum Command {
     },
     /// List the Kokoro voices
     Voices,
+    /// Transcribe a .wav file with the dictation model
+    Transcribe { wav: PathBuf },
     /// Speak a piece of text (to test voices and pronunciations)
     Say {
         text: String,
@@ -95,11 +97,13 @@ enum Command {
     },
 }
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, ValueEnum, PartialEq)]
 enum SetupVoice {
     Kokoro,
     Piper,
     All,
+    /// The speech-to-text model for dictated notes (Parakeet v3, 671 MB)
+    Dictation,
 }
 
 #[derive(Clone, Copy, ValueEnum, PartialEq)]
@@ -152,6 +156,35 @@ fn main() -> Result<()> {
     };
     match cli.command {
         Command::Setup { voice } => setup(&data, voice),
+        Command::Transcribe { wav } => {
+            let started = std::time::Instant::now();
+            let model = paperradio_core::asr::Parakeet::load(&data.models())?;
+            let loaded = started.elapsed();
+            let mut reader = hound::WavReader::open(&wav)?;
+            let spec = reader.spec();
+            let samples: Vec<f32> = match spec.sample_format {
+                hound::SampleFormat::Float => reader.samples::<f32>().collect::<Result<_, _>>()?,
+                hound::SampleFormat::Int => {
+                    let scale = (1i64 << (spec.bits_per_sample - 1)) as f32;
+                    reader
+                        .samples::<i32>()
+                        .map(|s| s.map(|v| v as f32 / scale))
+                        .collect::<Result<_, _>>()?
+                }
+            };
+            let mono = paperradio_core::asr::to_mono(&samples, spec.channels as usize);
+            let seconds = mono.len() as f32 / spec.sample_rate as f32;
+            let t = std::time::Instant::now();
+            use paperradio_core::asr::Transcriber;
+            let text = model.transcribe(spec.sample_rate, &mono)?;
+            eprintln!(
+                "{seconds:.1} s of audio; model loaded in {:.1} s, transcribed in {:.1} s",
+                loaded.as_secs_f32(),
+                t.elapsed().as_secs_f32()
+            );
+            println!("{text}");
+            Ok(())
+        }
         Command::Voices => {
             for (id, name) in KOKORO_VOICES.iter().enumerate() {
                 let accent = if name.starts_with('a') {
@@ -219,6 +252,9 @@ fn setup(data: &DataDir, voice: SetupVoice) -> Result<()> {
     println!("Data folder: {}", data.root().display());
     let pdfium = models::pdfium_asset()?;
     let mut assets = vec![pdfium];
+    if voice == SetupVoice::Dictation {
+        assets.extend(models::PARAKEET_V3);
+    }
     if matches!(voice, SetupVoice::Kokoro | SetupVoice::All) {
         assets.push(models::KOKORO);
     }

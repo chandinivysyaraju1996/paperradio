@@ -3,18 +3,23 @@
   import { api, errorText } from "./api";
   import Dial from "./Dial.svelte";
   import ExportPanel from "./ExportPanel.svelte";
+  import NoteControls from "./NoteControls.svelte";
+  import NotesPanel from "./NotesPanel.svelte";
   import Reader from "./Reader.svelte";
+  import { begin, cancel, end, flash, setNoteHandler } from "./dictation.svelte";
   import { formatMinutes, formatSpeed, kindName, minutesForChars, minutesLeft, SPEEDS } from "./format";
   import {
     chapterOf, chapterStarts, clampIndex, nextChapterTarget, previousChapterTarget, sentenceCount,
   } from "./nav";
   import { player, prefs, updateSettings } from "./stores.svelte";
-  import type { Mode, PaperView, SectionKind } from "./types";
+  import type { Mode, NoteView, PaperView, SectionKind } from "./types";
 
   let { id, onback }: { id: string; onback: () => void } = $props();
 
   let view = $state<PaperView | null>(null);
   let error = $state("");
+  let notes = $state<NoteView[]>([]);
+  let tab = $state<"chapters" | "notes">("chapters");
 
   const script = $derived(view?.script);
   const starts = $derived(script ? chapterStarts(script) : []);
@@ -29,6 +34,37 @@
   const titles = $derived(script ? script.chapters.map((c, i) => (i === 0 ? "Title" : c.title)) : []);
   const left = $derived(script ? minutesLeft(script, index, speed) : 0);
   const acronyms = $derived(script ? Object.entries(script.acronyms) : []);
+  const noted = $derived(new Set(notes.flatMap((n) => (n.at === null ? [] : [n.at]))));
+  const bookmarkHere = $derived(notes.find((n) => n.at === index && n.kind === "bookmark" && !n.text));
+
+  async function refreshNotes() {
+    if (!view) return;
+    try {
+      notes = await api.listNotes(id, view.mode);
+    } catch (e) {
+      player.error = errorText(e);
+    }
+  }
+
+  /** Bookmarks the sentence being read; again removes a plain bookmark. */
+  function bookmark() {
+    if (!view) return;
+    act(async () => {
+      if (bookmarkHere) {
+        await api.deleteNote(id, bookmarkHere.id);
+        notes = notes.filter((n) => n.id !== bookmarkHere.id);
+        flash("Bookmark removed");
+      } else {
+        await api.addBookmark(id, view!.mode, index);
+        await refreshNotes();
+        flash("Bookmarked");
+      }
+    });
+  }
+
+  function dictate() {
+    if (view) begin(id, view.mode, index, playing);
+  }
 
   function chapterMinutes(c: number): number {
     const chars = script!.chapters[c].sentences.reduce((n, s) => n + s.text.length, 0);
@@ -53,6 +89,7 @@
       error = errorText(e);
       return;
     }
+    await refreshNotes();
     // Don't interrupt another paper that's playing; this one loads on Play.
     const other = player.status?.playing && player.status.tag !== null && !player.status.tag.startsWith(id);
     if (!other) await act(() => api.play(id, view!.mode, view!.position, keepPlaying));
@@ -103,7 +140,15 @@
     const t = e.target as HTMLElement;
     if (t.closest("input, select, textarea, dialog, [role=dialog]")) return;
     if (e.metaKey || e.ctrlKey) return;
-    if (e.key === " ") {
+    if (e.key === "Escape") {
+      cancel();
+    } else if ((e.key === "b" || e.key === "B") && !e.repeat) {
+      e.preventDefault();
+      bookmark();
+    } else if ((e.key === "d" || e.key === "D") && !e.repeat) {
+      e.preventDefault();
+      dictate();
+    } else if (e.key === " ") {
       e.preventDefault();
       toggle();
     } else if (e.key === "ArrowRight") {
@@ -124,12 +169,23 @@
     return `${formatMinutes(left)} left`;
   });
 
+  function keysUp(e: KeyboardEvent) {
+    if (e.key === "d" || e.key === "D") end();
+  }
+
   onMount(() => {
     load();
+    setNoteHandler(() => {
+      refreshNotes();
+    });
+    return () => {
+      cancel();
+      setNoteHandler(null);
+    };
   });
 </script>
 
-<svelte:window onkeydown={keys} />
+<svelte:window onkeydown={keys} onkeyup={keysUp} onblur={() => end()} />
 
 {#if error}
   <div class="failed">
@@ -174,6 +230,16 @@
         </fieldset>
       {/if}
 
+      <div class="tabs" role="tablist" aria-label="Sidebar">
+        <button role="tab" aria-selected={tab === "chapters"} class:on={tab === "chapters"} onclick={() => (tab = "chapters")}>Chapters</button>
+        <button role="tab" aria-selected={tab === "notes"} class:on={tab === "notes"} onclick={() => (tab = "notes")}>
+          Notes{#if notes.length}<span class="count">{notes.length}</span>{/if}
+        </button>
+      </div>
+
+      {#if tab === "notes"}
+        <NotesPanel paperId={id} title={view.meta.title} bind:notes current={index} onjump={(i) => seekTo(i, true)} />
+      {:else}
       <nav aria-label="Chapters">
         <ol>
           {#each script.chapters as ch, c}
@@ -190,6 +256,7 @@
           {/each}
         </ol>
       </nav>
+      {/if}
 
       {#if acronyms.length}
         <details class="acronyms">
@@ -207,7 +274,7 @@
     </aside>
 
     <div class="reading">
-      <Reader {script} {index} onpick={(i) => seekTo(i, true)} />
+      <Reader {script} {index} {noted} onpick={(i) => seekTo(i, true)} />
     </div>
 
     <footer class="bar">
@@ -242,6 +309,7 @@
       </div>
 
       <div class="extras">
+        <NoteControls onbookmark={bookmark} onstart={dictate} bookmarked={!!bookmarkHere} />
         <label class="speed">
           <span class="visually-hidden">Speed</span>
           <select
@@ -327,6 +395,40 @@
     display: flex;
     gap: 7px;
     align-items: center;
+  }
+
+  .tabs {
+    display: flex;
+    gap: 14px;
+    border-bottom: 1px solid var(--rule);
+    margin-top: 2px;
+  }
+
+  .tabs button {
+    padding: 4px 0 7px;
+    margin-bottom: -1px;
+    color: var(--ink-3);
+    border-bottom: 2px solid transparent;
+    font-weight: 600;
+    font-size: var(--t-small);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .tabs button.on {
+    color: var(--ink);
+    border-bottom-color: var(--ink);
+  }
+
+  .count {
+    min-width: 16px;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: var(--signal-soft);
+    color: var(--signal);
+    font-size: 11px;
+    text-align: center;
   }
 
   nav ol {

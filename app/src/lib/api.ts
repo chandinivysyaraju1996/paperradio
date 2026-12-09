@@ -1,6 +1,8 @@
 import type { Backend, Unlisten } from "./backend";
+import type { SaveKind } from "./backend";
 import type {
-  AppStatus, ImportResult, LibraryEntry, Mode, PaperView, Settings, VoiceInfo,
+  AppStatus, DictationStatus, ImportResult, LibraryEntry, Mode, Note, NoteView, PaperView,
+  Settings, VoiceInfo,
 } from "./types";
 
 export const inApp = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -38,10 +40,26 @@ export const api = {
   cancelExport: () => call<void>("cancel_export"),
   reveal: (path: string) => call<void>("reveal", { path }),
 
+  listNotes: (id: string, mode: Mode) => call<NoteView[]>("list_notes", { id, mode }),
+  addBookmark: (id: string, mode: Mode, index: number) =>
+    call<NoteView>("add_bookmark", { id, mode, index }),
+  editNote: (id: string, noteId: number, text: string) =>
+    call<Note>("edit_note", { id, noteId, text }),
+  deleteNote: (id: string, noteId: number) => call<void>("delete_note", { id, noteId }),
+  notesMarkdown: (id: string) => call<string>("notes_markdown", { id }),
+  exportNotes: (id: string, path: string) => call<string>("export_notes", { id, path }),
+  dictationStatus: () => call<DictationStatus>("dictation_status"),
+  setupDictation: () => call<void>("setup_dictation"),
+  startDictation: (id: string, mode: Mode, index: number) =>
+    call<void>("start_dictation", { id, mode, index }),
+  stopDictation: () => call<NoteView | null>("stop_dictation"),
+  cancelDictation: () => call<void>("cancel_dictation"),
+
   listen: async <T>(event: string, handler: (payload: T) => void): Promise<Unlisten> =>
     (await backend).listen<T>(event, handler),
   pickPdfs: async () => (await backend).pickPdfs(),
-  pickSavePath: async (name: string) => (await backend).pickSavePath(name),
+  pickSavePath: async (name: string, kind: SaveKind = "audio") =>
+    (await backend).pickSavePath(name, kind),
   confirm: async (message: string, okLabel: string) => (await backend).confirm(message, okLabel),
   onFileDrop: async (drop: (paths: string[]) => void, hover: (over: boolean) => void) =>
     (await backend).onFileDrop(drop, hover),

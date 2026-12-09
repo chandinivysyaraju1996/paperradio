@@ -25,18 +25,22 @@ cargo build --release
 
 | Command | What it does |
 |---|---|
-| `setup [--voice kokoro\|piper\|all]` | Download and verify PDFium and voices |
+| `setup [--voice kokoro\|piper\|all\|dictation]` | Download and verify PDFium and voices; `dictation` gets the speech-to-text model for notes (671 MB) |
 | `voices` | List the 28 English Kokoro voices |
 | `say "text" [--out f.wav]` | Speak a line, to test a voice or pronunciation |
 | `inspect paper.pdf [--lines]` | Show title, sections and paragraphs; `--lines` prints every line in reading order |
 | `text paper.pdf` | Print exactly what would be read |
 | `read paper.pdf --out f.m4a` | Write audio (`.wav`, or `.m4a` on macOS) plus `f.chapters.txt` |
 | `play paper.pdf` | Play aloud, printing each sentence as it's spoken |
+| `transcribe note.wav` | Turn a recording into text with the dictation model |
 
 Listening options (`text`, `read`, `play`):
 
-- `--mode full`: the whole paper, without front matter, references,
-  acknowledgements and appendices. This is the default.
+- `--mode full`: the whole paper, without front matter, contents,
+  references, acknowledgements, funding and other statements, and
+  appendices. This is the default.
+- `--mode summary`: the abstract, the end of the introduction, the first
+  sentence of every paragraph and the whole conclusion.
 - `--mode skim`: the abstract, the last paragraph of the introduction, the
   main-text figure and table captions, and the conclusion (or the end of the
   discussion).
@@ -84,6 +88,20 @@ Entries match whole words and ignore case. Test them with
 - Moves figure and table captions to the end of their section, so they don't
   interrupt sentences.
 
+## Notes while listening (desktop app)
+
+- **Bookmark** the sentence you're hearing: press `B` or the bookmark button.
+  Press it again on the same sentence to remove a plain bookmark.
+- **Dictate a thought**: hold `D` or the microphone button and talk; let go
+  to save. A quick tap on the button starts recording, a second tap stops.
+  `Esc` throws the recording away. Playback pauses while you talk and
+  resumes after. Speech is turned into text on the Mac with Parakeet v3; the
+  first time, the app offers the one-time 671 MB download.
+- The **Notes** tab lists notes in reading order. Click a quote to hear it
+  again (in any listening mode that includes that sentence), click the text
+  to fix a transcription, and save or copy everything as Markdown, grouped
+  by chapter with page numbers.
+
 ## Data folder
 
 ```text
@@ -91,8 +109,10 @@ Entries match whole words and ignore case. Test them with
   models/pdfium/                 PDFium chromium/8125
   models/kokoro/                 Kokoro v1.0 (fp32)
   models/piper-lessac/           Piper en_US lessac medium (optional)
+  models/parakeet-v3-*/          Parakeet TDT 0.6b v3 int8, for dictated notes (optional)
   papers/<id>/source.pdf         a copy of each paper
   papers/<id>/sections.json      detected sections and paragraphs
+  papers/<id>/notes.json         bookmarks and dictated notes
   pronunciations.json            your fixes (optional)
 ```
 
@@ -127,8 +147,8 @@ A build made with `--no-default-features` leaves espeak-ng out and uses the
 word list that ships with the Kokoro model instead. It's smaller, but words
 missing from the list may be skipped.
 
-Third-party parts: sherpa-onnx and Kokoro are Apache-2.0, and PDFium is
-BSD-3-Clause.
+Third-party parts: sherpa-onnx and Kokoro are Apache-2.0, PDFium is
+BSD-3-Clause, and the Parakeet v3 dictation model is CC-BY-4.0 (NVIDIA).
 
 ## Pinned versions
 

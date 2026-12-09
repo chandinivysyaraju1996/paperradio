@@ -6,6 +6,8 @@ the device and nothing leaves it. Proposal written 2026-12-09.
 
 > **Status (2026-12-09):** Phase 1 (Rust core + `paperradio` CLI) and phase 2 (macOS desktop app,
 > Tauri 2 + Svelte 5) built. Phase 3 (Android) is planned below; its toolchain is not installed yet.
+> Research notes (phase 4) built ahead of Android, on the desktop: bookmarks, dictation with
+> Parakeet v3 int8 via sherpa-onnx and cpal, Markdown export.
 > Architecture: **Rust core + one Svelte UI on every platform via Tauri 2**, with small native
 > Kotlin/Swift plugins for audio and microphone.
 >

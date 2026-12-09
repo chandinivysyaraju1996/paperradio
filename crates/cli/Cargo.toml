@@ -16,3 +16,4 @@ anyhow.workspace = true
 clap.workspace = true
 rodio.workspace = true
 indicatif.workspace = true
+hound.workspace = true

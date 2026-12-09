@@ -172,3 +172,32 @@ fn player_speaks_a_script_with_kokoro() {
     // Three sentences of speech at 24 kHz: well over a second of audio.
     assert!(samples.load(Ordering::SeqCst) > 24_000);
 }
+
+/// Kokoro says a note; Parakeet should write the same words back.
+/// Needs `paperradio setup --voice dictation`.
+#[test]
+#[ignore = "needs the Kokoro and Parakeet models (paperradio setup --voice dictation)"]
+fn parakeet_transcribes_kokoro_speech() {
+    use paperradio_core::asr::{self, Parakeet, Transcriber};
+    use paperradio_core::tts::Speaker;
+
+    let data = data();
+    let voice = Voice::load(&VoiceModel::Kokoro {
+        dir: models::install_dir(&data.models(), &models::KOKORO),
+        voice: DEFAULT_KOKORO_VOICE.into(),
+    })
+    .unwrap();
+    let said = "Compare this with the residual network results in table two.";
+    let samples = voice.speak(said, 1.0).unwrap();
+    let model = Parakeet::load(&data.models()).unwrap();
+    let heard = model.transcribe(voice.sample_rate(), &samples).unwrap();
+    let words = |s: &str| {
+        s.to_lowercase()
+            .replace("2", "two")
+            .chars()
+            .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+            .collect::<String>()
+    };
+    assert_eq!(words(&heard), words(said), "heard {heard:?}");
+    assert!(asr::is_silent(&vec![0.0; 16_000]));
+}

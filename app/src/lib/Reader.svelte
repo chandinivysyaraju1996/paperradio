@@ -8,8 +8,9 @@
   let {
     script,
     index,
+    noted = new Set<number>(),
     onpick,
-  }: { script: Script; index: number; onpick: (i: number) => void } = $props();
+  }: { script: Script; index: number; noted?: Set<number>; onpick: (i: number) => void } = $props();
 
   type Block = {
     kind: Role;
@@ -102,9 +103,9 @@
           {#if b.kind === "heading"}
             {@const i = b.items[0]?.i}
             {#if b.level === 1}
-              <h1><span class="s" data-i={i} class:now={i !== undefined && i === index}>{b.heading}</span></h1>
+              <h1><span class="s" data-i={i} class:now={i !== undefined && i === index} class:noted={i !== undefined && noted.has(i)}>{b.heading}</span></h1>
             {:else}
-              <h2><span class="s" data-i={i} class:now={i !== undefined && i === index}>{b.heading}</span></h2>
+              <h2><span class="s" data-i={i} class:now={i !== undefined && i === index} class:noted={i !== undefined && noted.has(i)}>{b.heading}</span></h2>
             {/if}
           {:else if b.kind === "skipped"}
             <p class="skipped">
@@ -113,7 +114,7 @@
           {:else}
             <p class:caption={b.kind === "caption"}>
               {#each b.items as it (it.i)}
-                <span class="s" data-i={it.i} class:now={it.i === index}>{it.text}</span>{" "}
+                <span class="s" data-i={it.i} class:now={it.i === index} class:noted={noted.has(it.i)}>{it.text}</span>{" "}
               {/each}
             </p>
           {/if}
@@ -217,6 +218,11 @@
   .now {
     background-size: 100% 88%;
     color: var(--hi-ink);
+  }
+
+  /* Sentences with a note get a blue rule under them. */
+  .noted {
+    box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--signal) 70%, transparent);
   }
 
   .follow {

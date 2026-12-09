@@ -69,6 +69,63 @@ pub const PIPER_LESSAC: Asset = Asset {
     inner_dir: Some("vits-piper-en_US-lessac-medium-int8"),
 };
 
+macro_rules! parakeet_url {
+    ($file:literal) => {
+        concat!(
+            "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/",
+            "ed5d745623472f97cfc2e6c2916ee248798fc5a8/",
+            $file
+        )
+    };
+}
+
+/// Parakeet TDT 0.6b v3, int8 (NVIDIA, CC-BY-4.0), for dictated notes:
+/// English and 24 other European languages. Four files, pinned to one
+/// commit, each installed in its own folder under `models/`.
+pub const PARAKEET_V3: [Asset; 4] = [
+    Asset {
+        id: "parakeet-v3-encoder",
+        description: "Dictation model, part 1 of 4 (Parakeet v3 encoder)",
+        url: parakeet_url!("encoder.int8.onnx"),
+        sha256: "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479",
+        size: 652_282_294,
+        archive: Archive::PlainFile,
+        inner_dir: None,
+    },
+    Asset {
+        id: "parakeet-v3-decoder",
+        description: "Dictation model, part 2 of 4 (Parakeet v3 decoder)",
+        url: parakeet_url!("decoder.int8.onnx"),
+        sha256: "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5",
+        size: 11_845_274,
+        archive: Archive::PlainFile,
+        inner_dir: None,
+    },
+    Asset {
+        id: "parakeet-v3-joiner",
+        description: "Dictation model, part 3 of 4 (Parakeet v3 joiner)",
+        url: parakeet_url!("joiner.int8.onnx"),
+        sha256: "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98",
+        size: 6_355_277,
+        archive: Archive::PlainFile,
+        inner_dir: None,
+    },
+    Asset {
+        id: "parakeet-v3-tokens",
+        description: "Dictation model, part 4 of 4 (Parakeet v3 tokens)",
+        url: parakeet_url!("tokens.txt"),
+        sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+        size: 93_939,
+        archive: Archive::PlainFile,
+        inner_dir: None,
+    },
+];
+
+/// Path of a single-file asset once installed.
+pub fn installed_file(models_dir: &Path, asset: &Asset) -> PathBuf {
+    install_dir(models_dir, asset).join(file_name(asset))
+}
+
 /// PDFium chromium/8125, matching pdfium-render's `pdfium_8125` feature.
 pub const PDFIUM_MAC_ARM64: Asset = Asset {
     id: "pdfium",
@@ -308,12 +365,26 @@ pub fn install(
 mod tests {
     use super::*;
 
-    const ALL: [Asset; 4] = [KOKORO, PIPER_LESSAC, PDFIUM_MAC_ARM64, PDFIUM_WIN_X64];
+    const ALL: [Asset; 8] = [
+        KOKORO,
+        PIPER_LESSAC,
+        PDFIUM_MAC_ARM64,
+        PDFIUM_WIN_X64,
+        PARAKEET_V3[0],
+        PARAKEET_V3[1],
+        PARAKEET_V3[2],
+        PARAKEET_V3[3],
+    ];
 
     #[test]
     fn catalog_is_well_formed() {
         for a in ALL {
-            assert!(a.url.starts_with("https://github.com/"), "{}", a.url);
+            assert!(
+                a.url.starts_with("https://github.com/")
+                    || a.url.starts_with("https://huggingface.co/csukuangfj/"),
+                "{}",
+                a.url
+            );
             assert_eq!(a.sha256.len(), 64, "{}", a.id);
             assert!(
                 a.sha256
@@ -323,6 +394,12 @@ mod tests {
             assert!(a.size > 0);
         }
         assert!(PDFIUM_MAC_ARM64.url.contains("chromium%2F8125"));
+        // Each asset has its own folder (the PDFium builds share one: only
+        // one is installed per platform).
+        let ids: std::collections::HashSet<&str> = ALL.iter().map(|a| a.id).collect();
+        assert_eq!(ids.len(), ALL.len() - 1);
+        let total: u64 = PARAKEET_V3.iter().map(|a| a.size).sum();
+        assert_eq!(total, 670_576_784);
     }
 
     #[test]

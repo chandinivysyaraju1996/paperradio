@@ -1,8 +1,9 @@
 // A stand-in backend for previewing the UI in a plain browser (`npm run dev`).
-// Add `?setup` to the URL to see the first-run download screen.
+// Add `?setup` to the URL to see the first-run download screen, `?nodictation`
+// to see the dictation model download.
 import type { Backend } from "./backend";
 import type {
-  AppStatus, LibraryEntry, Mode, PaperView, Role, Script, SectionKind,
+  AppStatus, LibraryEntry, Mode, NoteKind, NoteView, PaperView, Role, Script, SectionKind,
   Settings, Status, VoiceInfo,
 } from "./types";
 
@@ -218,7 +219,73 @@ const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
   },
   cancel_export: () => undefined,
   reveal: () => undefined,
+
+  list_notes: () => notes.map((n) => ({ ...n })),
+  add_bookmark(args) {
+    return addMockNote(args, "bookmark", "");
+  },
+  edit_note(args) {
+    const n = notes.find((x) => x.id === args.noteId);
+    if (!n) throw "That note no longer exists";
+    n.text = String(args.text).trim();
+    return { ...n };
+  },
+  delete_note(args) {
+    notes = notes.filter((x) => x.id !== args.noteId);
+  },
+  notes_markdown: () => notes.map((n) => `> ${n.quote}\n\n${n.text}`).join("\n\n"),
+  export_notes: (args) => args.path,
+  dictation_status: () => ({ installed: dictationInstalled, downloading: false, size: 670_576_784 }),
+  async setup_dictation() {
+    for (let i = 1; i <= 20; i++) {
+      await wait(120);
+      emit("dictation-setup", { done: (670_576_784 * i) / 20, total: 670_576_784 });
+    }
+    dictationInstalled = true;
+  },
+  start_dictation(args) {
+    dictating = { ...args };
+    clearInterval(levelTimer);
+    levelTimer = setInterval(() => emit("dictation-level", Math.random() * 0.6), 80);
+  },
+  async stop_dictation() {
+    clearInterval(levelTimer);
+    await wait(900);
+    const d = dictating;
+    dictating = null;
+    return d ? addMockNote(d, "dictation", "Compare this with the plain network in table two.") : null;
+  },
+  cancel_dictation() {
+    clearInterval(levelTimer);
+    dictating = null;
+  },
 };
+
+let notes: NoteView[] = [];
+let dictationInstalled = !(typeof location !== "undefined" && location.search.includes("nodictation"));
+let dictating: Record<string, unknown> | null = null;
+let levelTimer: ReturnType<typeof setInterval> | undefined;
+
+function addMockNote(args: Record<string, unknown>, kind: NoteKind, text: string): NoteView {
+  const script = buildScript(args.mode as Mode);
+  const index = args.index as number;
+  let i = 0;
+  for (const ch of script.chapters) {
+    for (const s of ch.sentences) {
+      if (i === index) {
+        const note: NoteView = {
+          id: notes.reduce((m, n) => Math.max(m, n.id), 0) + 1,
+          kind, created: Math.floor(Date.now() / 1000), text, quote: s.text, chapter: ch.title,
+          section: ch.kind, page: s.page, mode: (args.mode as Mode).kind, index, at: index,
+        };
+        notes.push(note);
+        return { ...note };
+      }
+      i++;
+    }
+  }
+  throw "That sentence isn't in this paper";
+}
 
 export const backend: Backend = {
   async invoke<T>(command: string, args: Record<string, unknown> = {}) {
@@ -233,7 +300,7 @@ export const backend: Backend = {
     return () => set.delete(handler as Handler);
   },
   pickPdfs: async () => ["/Users/me/Downloads/2310.06825v1.pdf"],
-  pickSavePath: async (name) => `/Users/me/Music/${name}`,
+  pickSavePath: async (name) => `/Users/me/Documents/${name}`,
   confirm: async (message) => window.confirm(message),
   onFileDrop: async () => () => {},
 };
