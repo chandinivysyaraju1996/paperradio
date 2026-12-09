@@ -1,0 +1,143 @@
+# Paper Radio
+
+Listen to scientific papers, fully offline. Paper Radio reads a PDF, works out
+its sections and reading order (two-column layouts included), cleans the text
+for listening, and reads it aloud with an on-device voice.
+
+The first run downloads PDFium and a voice model, each pinned and SHA-256
+checked. After that, nothing leaves your computer.
+
+This is phase 1: the Rust core and the `paperradio` command-line tool. The
+plan for the desktop and mobile apps is in [PROPOSAL.md](PROPOSAL.md).
+
+## Quick start (macOS, Apple Silicon)
+
+```bash
+cargo build --release
+./target/release/paperradio setup              # one time: ~358 MB download
+./target/release/paperradio inspect paper.pdf  # check sections were found
+./target/release/paperradio text paper.pdf --mode skim
+./target/release/paperradio play paper.pdf --mode skim
+./target/release/paperradio read paper.pdf --out paper.m4a
+```
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `setup [--voice kokoro\|piper\|all]` | Download and verify PDFium and voices |
+| `voices` | List the 28 English Kokoro voices |
+| `say "text" [--out f.wav]` | Speak a line, to test a voice or pronunciation |
+| `inspect paper.pdf [--lines]` | Show title, sections and paragraphs; `--lines` prints every line in reading order |
+| `text paper.pdf` | Print exactly what would be read |
+| `read paper.pdf --out f.m4a` | Write audio (`.wav`, or `.m4a` on macOS) plus `f.chapters.txt` |
+| `play paper.pdf` | Play aloud, printing each sentence as it's spoken |
+
+Listening options (`text`, `read`, `play`):
+
+- `--mode full`: the whole paper, without front matter, references,
+  acknowledgements and appendices. This is the default.
+- `--mode skim`: the abstract, the last paragraph of the introduction, the
+  main-text figure and table captions, and the conclusion (or the end of the
+  discussion).
+- `--mode sections --sections methods,results`: only the sections you name.
+  The kinds are abstract, introduction, background, methods, results,
+  discussion, conclusion, references, acknowledgements, appendix and other.
+- `--keep-citations`: keep `[12]` and `(Smith et al., 2020)` in the text.
+
+Voice options (`say`, `read`, `play`):
+
+- `--engine kokoro|piper`
+- `--voice af_heart`: see `paperradio voices`.
+- `--speed 0.5–2.0`
+
+## Fixing pronunciations
+
+Create `pronunciations.json` in the data folder, which on macOS is
+`~/Library/Application Support/PaperRadio/`:
+
+```json
+{ "CRISPR": "crisper", "Saccharomyces": "sack-uh-ro-MY-sees" }
+```
+
+Entries match whole words and ignore case. Test them with
+`paperradio say "CRISPR in Saccharomyces"`.
+
+## What the cleanup does
+
+- Reading order for two-column pages, with full-width titles and figures
+  splitting the columns into bands.
+- Removes running headers and footers, page numbers, arXiv side stamps,
+  footnotes, and text inside figures and tables.
+- Rejoins words hyphenated at line ends, and paragraphs split across columns
+  or pages.
+- Removes citations. Narrative ones like "Smith et al. (2020)" keep the
+  names.
+- Expands abbreviations: "Fig. 3" becomes "Figure 3", "e.g." becomes "for
+  example", "p < 0.05" becomes "p less than 0.05", and "~5%" becomes "about 5
+  percent".
+- Replaces URLs with "a link".
+- Says "Equation skipped." for display maths, and skips numeric tables.
+- Spells short acronyms letter by letter ("CNN" becomes "C N N") but keeps
+  pronounceable ones ("BERT"). It also learns long forms from definitions
+  like "convolutional neural network (CNN)".
+- Moves figure and table captions to the end of their section, so they don't
+  interrupt sentences.
+
+## Data folder
+
+```text
+~/Library/Application Support/PaperRadio/     (override with --data-dir or $PAPERRADIO_HOME)
+  models/pdfium/                 PDFium chromium/8125
+  models/kokoro/                 Kokoro v1.0 (fp32)
+  models/piper-lessac/           Piper en_US lessac medium (optional)
+  papers/<id>/source.pdf         a copy of each paper
+  papers/<id>/sections.json      detected sections and paragraphs
+  pronunciations.json            your fixes (optional)
+```
+
+## Tests
+
+```bash
+cargo test                  # unit tests, no models needed
+cargo test -- --ignored     # real PDFium and Kokoro (after `paperradio setup`)
+```
+
+## Speed
+
+Measured on an Apple M2 with 4 threads:
+
+| Voice | Speed |
+|---|---|
+| Kokoro v1.0 fp32 (default) | 0.54× real time |
+| Kokoro v1.0 int8 | 1.38× real time (too slow for live playback, so not used) |
+| Piper lessac medium int8 | 0.26× real time |
+
+You can tune this with `PAPERRADIO_TTS_THREADS`. CoreML isn't available in
+the prebuilt sherpa-onnx 2.0.3 libraries.
+
+## Licensing
+
+The default build uses espeak-ng, through the `piper-phonemize` crate, to turn
+any word into phonemes. Scientific vocabulary needs this. espeak-ng is
+**GPL-3.0**, so a binary built with default features must be distributed
+under GPL-3.0.
+
+A build made with `--no-default-features` drops espeak-ng and uses the word
+list that ships with the Kokoro model. That build contains no GPL code, but
+words missing from the list may be skipped.
+
+- The project's own code is MIT OR Apache-2.0.
+- sherpa-onnx and Kokoro are Apache-2.0.
+- PDFium is BSD-3-Clause.
+
+## Pinned versions
+
+- Rust 1.100.1
+- sherpa-onnx 2.0.3
+- piper-phonemize 1.6.1
+- pdfium-render 0.9.6, with PDFium chromium/8125
+- Kokoro: `kokoro-multi-lang-v1_0` (SHA-256 `60703707…`)
+- Piper: `vits-piper-en_US-lessac-medium-int8`
+
+The URLs and full hashes are in `crates/core/src/models.rs`.

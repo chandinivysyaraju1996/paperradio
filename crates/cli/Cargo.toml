@@ -1,0 +1,18 @@
+[package]
+name = "paperradio-cli"
+description = "paperradio: listen to scientific papers offline."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "paperradio"
+path = "src/main.rs"
+
+[dependencies]
+paperradio-core.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+rodio.workspace = true
+indicatif.workspace = true

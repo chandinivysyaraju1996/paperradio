@@ -1,0 +1,32 @@
+[package]
+name = "paperradio-core"
+description = "Core library for Paper Radio: PDF to listenable text and speech, fully offline."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+regex.workspace = true
+ureq.workspace = true
+tar.workspace = true
+bzip2.workspace = true
+flate2.workspace = true
+directories.workspace = true
+hound.workspace = true
+pdfium-render.workspace = true
+sherpa-onnx.workspace = true
+piper-phonemize = { workspace = true, optional = true }
+
+[features]
+# espeak-ng phonemizer: pronounces any word. Links GPL-3.0 code (see README).
+default = ["espeak"]
+espeak = ["dep:piper-phonemize"]
+
+[dev-dependencies]
+tempfile.workspace = true
