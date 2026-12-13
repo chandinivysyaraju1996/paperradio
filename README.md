@@ -25,10 +25,11 @@ cargo build --release
 
 | Command | What it does |
 |---|---|
-| `setup [--voice kokoro\|piper\|all\|dictation]` | Download and verify PDFium and voices; `dictation` gets the speech-to-text model for notes (671 MB) |
+| `setup [--voice kokoro\|piper\|all\|dictation\|briefing]` | Download and verify PDFium and voices; `dictation` gets the speech-to-text model for notes (671 MB), `briefing` the model that writes summaries (2.7 GB) |
 | `voices` | List the 28 English Kokoro voices |
 | `say "text" [--out f.wav]` | Speak a line, to test a voice or pronunciation |
 | `inspect paper.pdf [--lines]` | Show title, sections and paragraphs; `--lines` prints every line in reading order |
+| `brief paper.pdf [--again]` | Print the paper's AI briefing, writing it first if needed (a few minutes, once) |
 | `text paper.pdf` | Print exactly what would be read |
 | `read paper.pdf --out f.m4a` | Write audio (`.wav`, or `.m4a` on macOS) plus `f.chapters.txt` |
 | `play paper.pdf` | Play aloud, printing each sentence as it's spoken |
@@ -39,8 +40,15 @@ Listening options (`text`, `read`, `play`):
 - `--mode full`: the whole paper, without front matter, contents,
   references, acknowledgements, funding and other statements, and
   appendices. This is the default.
-- `--mode summary`: the abstract, the end of the introduction, the first
-  sentence of every paragraph and the whole conclusion.
+- `--mode summary`: an AI briefing of the whole paper, in the style of
+  NotebookLM's briefing documents: an overview, the main ideas with their key
+  results, and the takeaways, about three minutes of listening. It's written
+  on the device by Qwen3.5 4B (llama.cpp, Metal) from the cleaned paper
+  text, told to use only what the paper says, and saved with the paper.
+  Very long papers (theses) are shortened to fit the model first: the
+  abstract, introduction and conclusion stay whole, other paragraphs keep
+  their first sentences. Like any summary from a language model it can get
+  details wrong. Needs `setup --voice briefing`.
 - `--mode skim`: the abstract, the last paragraph of the introduction, the
   main-text figure and table captions, and the conclusion (or the end of the
   discussion).
@@ -110,9 +118,11 @@ Entries match whole words and ignore case. Test them with
   models/kokoro/                 Kokoro v1.0 (fp32)
   models/piper-lessac/           Piper en_US lessac medium (optional)
   models/parakeet-v3-*/          Parakeet TDT 0.6b v3 int8, for dictated notes (optional)
+  models/qwen3.5-4b/             Qwen3.5 4B Q4_K_M, for AI briefings (optional)
   papers/<id>/source.pdf         a copy of each paper
   papers/<id>/sections.json      detected sections and paragraphs
   papers/<id>/notes.json         bookmarks and dictated notes
+  papers/<id>/briefing.json      the AI briefing, once written
   pronunciations.json            your fixes (optional)
 ```
 
@@ -133,6 +143,9 @@ Measured on an Apple M2 with 4 threads:
 | Kokoro v1.0 int8 | 1.38× real time (too slow for live playback, so not used) |
 | Piper lessac medium int8 | 0.26× real time |
 
+Writing an AI briefing of a 5,000-word paper takes about 2½ minutes:
+about 25 s to load the model, 70 s to read the paper and 70 s to write.
+
 You can tune this with `PAPERRADIO_TTS_THREADS`. CoreML isn't available in
 the prebuilt sherpa-onnx 2.0.3 libraries.
 
@@ -148,7 +161,9 @@ word list that ships with the Kokoro model instead. It's smaller, but words
 missing from the list may be skipped.
 
 Third-party parts: sherpa-onnx and Kokoro are Apache-2.0, PDFium is
-BSD-3-Clause, and the Parakeet v3 dictation model is CC-BY-4.0 (NVIDIA).
+BSD-3-Clause, the Parakeet v3 dictation model is CC-BY-4.0 (NVIDIA),
+llama.cpp is MIT, and the Qwen3.5 4B briefing model is Apache-2.0 (Alibaba
+Qwen; GGUF conversion by Unsloth).
 
 ## Pinned versions
 
@@ -158,5 +173,8 @@ BSD-3-Clause, and the Parakeet v3 dictation model is CC-BY-4.0 (NVIDIA).
 - pdfium-render 0.9.6, with PDFium chromium/8125
 - Kokoro: `kokoro-multi-lang-v1_0` (SHA-256 `60703707…`)
 - Piper: `vits-piper-en_US-lessac-medium-int8`
+- llama-cpp-2 0.1.161 (builds llama.cpp; needs `cmake`)
+- Qwen3.5 4B: `unsloth/Qwen3.5-4B-GGUF`, `Qwen3.5-4B-Q4_K_M.gguf` at commit
+  `720bb031` (SHA-256 `00fe7986…`)
 
 The URLs and full hashes are in `crates/core/src/models.rs`.

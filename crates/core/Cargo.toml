@@ -24,6 +24,7 @@ sherpa-onnx.workspace = true
 piper-phonemize = { workspace = true, optional = true }
 rodio = { workspace = true, optional = true }
 cpal = { workspace = true, optional = true }
+llama-cpp-2 = { workspace = true, optional = true }
 
 [features]
 # espeak-ng phonemizer: pronounces any word. Links GPL-3.0 code (see README).
@@ -33,6 +34,11 @@ espeak = ["dep:piper-phonemize"]
 playback = ["dep:rodio"]
 # Microphone capture for dictated notes.
 record = ["dep:cpal"]
+# AI briefings written by a small on-device language model (llama.cpp).
+briefing = ["dep:llama-cpp-2"]
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+llama-cpp-2 = { workspace = true, optional = true, features = ["metal"] }

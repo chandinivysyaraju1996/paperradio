@@ -1,7 +1,7 @@
 import type { Backend, Unlisten } from "./backend";
 import type { SaveKind } from "./backend";
 import type {
-  AppStatus, DictationStatus, ImportResult, LibraryEntry, Mode, Note, NoteView, PaperView,
+  AppStatus, BriefingStatus, DictationStatus, ImportResult, LibraryEntry, Mode, Note, NoteView, PaperView,
   Settings, VoiceInfo,
 } from "./types";
 
@@ -54,6 +54,10 @@ export const api = {
     call<void>("start_dictation", { id, mode, index }),
   stopDictation: () => call<NoteView | null>("stop_dictation"),
   cancelDictation: () => call<void>("cancel_dictation"),
+  briefingStatus: () => call<BriefingStatus>("briefing_status"),
+  setupBriefing: () => call<void>("setup_briefing"),
+  writeBriefing: (id: string) => call<void>("write_briefing", { id }),
+  cancelBriefing: () => call<void>("cancel_briefing"),
 
   listen: async <T>(event: string, handler: (payload: T) => void): Promise<Unlisten> =>
     (await backend).listen<T>(event, handler),

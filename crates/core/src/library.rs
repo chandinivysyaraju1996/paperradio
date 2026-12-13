@@ -6,6 +6,7 @@
 //! <data>/papers/<id>/meta.json      title, file name, when it was added
 //! <data>/papers/<id>/state.json     where you stopped, per listening mode
 //! <data>/papers/<id>/notes.json     bookmarks and dictated notes
+//! <data>/papers/<id>/briefing.json  the AI briefing, once written
 //! <data>/settings.json              voice, speed, citations
 //! ```
 
@@ -221,6 +222,30 @@ impl Library {
         let mut list: Vec<Note> = read_json(&path)?;
         notes::sort(&mut list);
         Ok(list)
+    }
+
+    /// The paper's AI briefing, if one has been written.
+    pub fn briefing(&self, id: &str) -> Result<Option<crate::briefing::Briefing>> {
+        check_id(id)?;
+        let path = self.data.paper(id).join("briefing.json");
+        if !path.exists() {
+            return Ok(None);
+        }
+        read_json(&path).map(Some)
+    }
+
+    pub fn save_briefing(&self, id: &str, briefing: &crate::briefing::Briefing) -> Result<()> {
+        check_id(id)?;
+        write_json(&self.data.paper(id).join("briefing.json"), briefing)
+    }
+
+    pub fn delete_briefing(&self, id: &str) -> Result<()> {
+        check_id(id)?;
+        let path = self.data.paper(id).join("briefing.json");
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
+        Ok(())
     }
 
     fn save_notes(&self, id: &str, list: &[Note]) -> Result<()> {

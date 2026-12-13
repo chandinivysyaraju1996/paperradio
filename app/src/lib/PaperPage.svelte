@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { api, errorText } from "./api";
+  import BriefingPanel from "./BriefingPanel.svelte";
+  import { briefing, progressText, writeBriefing } from "./briefing.svelte";
   import Dial from "./Dial.svelte";
   import ExportPanel from "./ExportPanel.svelte";
   import NoteControls from "./NoteControls.svelte";
@@ -35,6 +37,9 @@
   const left = $derived(script ? minutesLeft(script, index, speed) : 0);
   const acronyms = $derived(script ? Object.entries(script.acronyms) : []);
   const noted = $derived(new Set(notes.flatMap((n) => (n.at === null ? [] : [n.at]))));
+  /** Summary mode, but the paper's briefing hasn't been written yet. */
+  const needsBriefing = $derived(view?.mode.kind === "summary" && !view.briefing);
+  const rewriting = $derived(!needsBriefing && briefing.writing === id);
   const bookmarkHere = $derived(notes.find((n) => n.at === index && n.kind === "bookmark" && !n.text));
 
   async function refreshNotes() {
@@ -48,7 +53,7 @@
 
   /** Bookmarks the sentence being read; again removes a plain bookmark. */
   function bookmark() {
-    if (!view) return;
+    if (!view || needsBriefing) return;
     act(async () => {
       if (bookmarkHere) {
         await api.deleteNote(id, bookmarkHere.id);
@@ -63,7 +68,13 @@
   }
 
   function dictate() {
-    if (view) begin(id, view.mode, index, playing);
+    if (view && !needsBriefing) begin(id, view.mode, index, playing);
+  }
+
+  /** Writes a new briefing in place of the saved one, then reloads it. */
+  async function rewrite() {
+    if (await writeBriefing(id)) load({ kind: "summary" });
+    else if (briefing.error) player.error = briefing.error;
   }
 
   function chapterMinutes(c: number): number {
@@ -90,13 +101,14 @@
       return;
     }
     await refreshNotes();
+    if (view.mode.kind === "summary" && !view.briefing) return;
     // Don't interrupt another paper that's playing; this one loads on Play.
     const other = player.status?.playing && player.status.tag !== null && !player.status.tag.startsWith(id);
     if (!other) await act(() => api.play(id, view!.mode, view!.position, keepPlaying));
   }
 
   function toggle() {
-    if (!view) return;
+    if (!view || needsBriefing) return;
     act(() => (mine ? api.control("toggle") : api.play(id, view!.mode, index, true)));
   }
 
@@ -212,7 +224,18 @@
       {#if view.mode.kind === "skim"}
         <p class="hint">A first look: the abstract, the end of the introduction, the figure captions and the conclusion.</p>
       {:else if view.mode.kind === "summary"}
-        <p class="hint">The paper's argument in the authors' own words: the abstract, the research question, the first sentence of every paragraph and the whole conclusion.</p>
+        <p class="hint">
+          An AI briefing of the whole paper: overview, main ideas and takeaways.
+          {#if view.briefing}
+            Written on this Mac by {view.briefing.model}{view.briefing.condensed ? " from a shortened copy of this long paper" : ""}.
+            It can get details wrong, so check numbers against the paper.
+          {/if}
+        </p>
+        {#if rewriting}
+          <p class="hint" aria-live="polite">Writing a new one: {progressText(briefing.progress).toLowerCase()}…</p>
+        {:else if view.briefing}
+          <button class="quiet again" disabled={briefing.writing !== null} onclick={rewrite}>Write it again</button>
+        {/if}
       {:else if view.mode.kind === "full"}
         <p class="hint">The paper itself. Leaves out the title page, contents, references, acknowledgements, funding and other statements, and appendices.</p>
       {:else}
@@ -274,10 +297,14 @@
     </aside>
 
     <div class="reading">
-      <Reader {script} {index} {noted} onpick={(i) => seekTo(i, true)} />
+      {#if needsBriefing}
+        <BriefingPanel {id} onwritten={() => load({ kind: "summary" })} />
+      {:else}
+        <Reader {script} {index} {noted} onpick={(i) => seekTo(i, true)} />
+      {/if}
     </div>
 
-    <footer class="bar">
+    <footer class="bar" class:idle={needsBriefing}>
       <div class="transport">
         <button class="icon" onclick={prevChapter} aria-label="Previous chapter" title="Previous chapter (Shift ←)">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 4v12M16 4l-8 6 8 6z" /></svg>
@@ -320,7 +347,7 @@
             {/each}
           </select>
         </label>
-        <ExportPanel paperId={id} title={view.meta.title} mode={view.mode} minutes={minutesLeft(script, 0, speed)} />
+        {#if !needsBriefing}<ExportPanel paperId={id} title={view.meta.title} mode={view.mode} minutes={minutesLeft(script, 0, speed)} />{/if}
       </div>
     </footer>
   </div>
@@ -381,6 +408,20 @@
     margin: -2px 2px 0;
     font-size: var(--t-small);
     color: var(--ink-3);
+  }
+
+  .again {
+    align-self: flex-start;
+    margin: -6px 0 0 -6px;
+    font-size: var(--t-small);
+  }
+
+  /* Nothing to play until the briefing is written. */
+  .bar.idle .transport,
+  .bar.idle .tuner,
+  .bar.idle .extras {
+    opacity: 0.4;
+    pointer-events: none;
   }
 
   .kinds {

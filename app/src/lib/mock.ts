@@ -1,6 +1,6 @@
 // A stand-in backend for previewing the UI in a plain browser (`npm run dev`).
 // Add `?setup` to the URL to see the first-run download screen, `?nodictation`
-// to see the dictation model download.
+// to see the dictation model download, `?nobriefing` for the briefing model's.
 import type { Backend } from "./backend";
 import type {
   AppStatus, LibraryEntry, Mode, NoteKind, NoteView, PaperView, Role, Script, SectionKind,
@@ -61,9 +61,12 @@ function buildScript(mode: Mode): Script {
   const keep = (k: SectionKind) =>
     mode.kind === "full" ? true
       : mode.kind === "skim" ? ["front", "abstract", "conclusion"].includes(k)
-      : mode.kind === "summary" ? !["references", "contents", "statements"].includes(k)
+      : mode.kind === "summary" ? briefed || k === "front"
         : k === "front" || mode.sections.includes(k);
-  const chapters = sample.filter(([, k]) => keep(k)).map(([title, kind, paras, spoken]) => {
+  const source: typeof sample = mode.kind === "summary" && briefed
+    ? [sample[0], ...mockBriefing]
+    : sample;
+  const chapters = source.filter(([, k]) => keep(k)).map(([title, kind, paras, spoken]) => {
     const sentences = [{
       id: id++, page: 0, text: spoken ?? `${title}.`, role: "heading" as Role, starts_paragraph: true,
     }];
@@ -165,6 +168,7 @@ const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
       meta, mode, mode_key: mode.kind, script,
       kinds: ["abstract", "introduction", "methods", "results", "conclusion", "references"],
       position: mode.kind === "full" ? 9 : 0,
+      briefing: briefed ? { model: "Qwen3.5 4B", created: Date.now() / 1000, condensed: false } : null,
     };
   },
   play(args) {
@@ -259,7 +263,55 @@ const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
     clearInterval(levelTimer);
     dictating = null;
   },
+  briefing_status: () => ({
+    installed: briefingInstalled, downloading: false, size: 2_740_937_888, writing: briefingFor,
+  }),
+  async setup_briefing() {
+    for (let i = 1; i <= 25; i++) {
+      await wait(120);
+      emit("briefing-setup", { done: (2_740_937_888 * i) / 25, total: 2_740_937_888 });
+    }
+    briefingInstalled = true;
+  },
+  async write_briefing(args) {
+    const id = String(args.id);
+    briefingFor = id;
+    stopBriefing = false;
+    try {
+      emit("briefing-progress", { id, stage: "loading" });
+      await wait(800);
+      for (let done = 0; done <= 7400; done += 512) {
+        if (stopBriefing) throw "Stopped";
+        emit("briefing-progress", { id, stage: "reading", done: Math.min(done, 7400), total: 7400 });
+        await wait(150);
+      }
+      for (let words = 0; words <= 420; words += 12) {
+        if (stopBriefing) throw "Stopped";
+        emit("briefing-progress", { id, stage: "writing", words });
+        await wait(60);
+      }
+      briefed = true;
+    } finally {
+      briefingFor = null;
+    }
+  },
+  cancel_briefing() {
+    stopBriefing = true;
+  },
 };
+
+let briefingInstalled = !(typeof location !== "undefined" && location.search.includes("nobriefing"));
+let briefed = false;
+let briefingFor: string | null = null;
+let stopBriefing = false;
+const mockBriefing: typeof sample = [
+  ["Overview", "abstract", [["body", "Training very deep neural networks is hard because accuracy gets worse as layers are added, which the authors call the degradation problem. They let each group of layers learn a residual on top of a shortcut connection, and train networks of up to 152 layers. An ensemble of these networks reached a 3.57% top-5 error on ImageNet and won first place in ILSVRC 2015."]]],
+  ["Main ideas", "other", [
+    ["body", "Instead of learning a whole mapping, stacked layers learn the difference between their input and the output they should produce. Shortcut connections carry the input forward unchanged, so extra layers can do nothing if that is best."],
+    ["body", "Plain networks and residual networks of 18 to 152 layers were compared on ImageNet. Deeper plain networks had higher training error; deeper residual networks kept improving."],
+  ]],
+  ["Takeaways", "conclusion", [["body", "Shortcut connections remove the degradation problem, so depth can be increased without losing accuracy. The authors note that a 1,202-layer network on the small CIFAR-10 set overfits and would need stronger regularisation."]]],
+];
 
 let notes: NoteView[] = [];
 let dictationInstalled = !(typeof location !== "undefined" && location.search.includes("nodictation"));

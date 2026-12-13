@@ -37,6 +37,7 @@ describe("format", () => {
   it("formats sizes", () => {
     expect(formatSize(349_886_476)).toBe("350 MB");
     expect(formatSize(3_540_999)).toBe("3.5 MB");
+    expect(formatSize(2_740_937_888)).toBe("2.7 GB");
   });
 
   it("formats days relative to now", () => {

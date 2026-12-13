@@ -31,6 +31,7 @@ export function formatMinutes(minutes: number): string {
 
 export function formatSize(bytes: number): string {
   const mb = bytes / 1e6;
+  if (mb >= 1000) return `${(mb / 1000).toFixed(1)} GB`;
   return mb >= 10 ? `${Math.round(mb)} MB` : `${mb.toFixed(1)} MB`;
 }
 

@@ -70,6 +70,7 @@ fn two_column_pdf_round_trip() {
     let script = build_script(
         &paper,
         &Mode::Full,
+        None,
         &Default::default(),
         &Default::default(),
     );
@@ -179,7 +180,6 @@ fn player_speaks_a_script_with_kokoro() {
 #[ignore = "needs the Kokoro and Parakeet models (paperradio setup --voice dictation)"]
 fn parakeet_transcribes_kokoro_speech() {
     use paperradio_core::asr::{self, Parakeet, Transcriber};
-    use paperradio_core::tts::Speaker;
 
     let data = data();
     let voice = Voice::load(&VoiceModel::Kokoro {

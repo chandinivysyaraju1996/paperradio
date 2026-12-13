@@ -7,6 +7,7 @@
 
 pub mod asr;
 pub mod audio;
+pub mod briefing;
 pub mod clean;
 pub mod layout;
 pub mod library;

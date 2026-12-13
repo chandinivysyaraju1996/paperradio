@@ -70,6 +70,14 @@ enum Command {
         #[arg(long)]
         lines: bool,
     },
+    /// Print the AI briefing of a paper (overview, main ideas, takeaways),
+    /// writing it first if needed; `--listen summary` reads it aloud
+    Brief {
+        pdf: PathBuf,
+        /// Write a new briefing even if one is saved
+        #[arg(long)]
+        again: bool,
+    },
     /// Print the text that would be read aloud
     Text {
         pdf: PathBuf,
@@ -104,6 +112,8 @@ enum SetupVoice {
     All,
     /// The speech-to-text model for dictated notes (Parakeet v3, 671 MB)
     Dictation,
+    /// The model that writes AI briefings (Qwen3.5 4B, 2.7 GB)
+    Briefing,
 }
 
 #[derive(Clone, Copy, ValueEnum, PartialEq)]
@@ -118,7 +128,7 @@ enum ModeArg {
     Full,
     /// ~5 minutes: abstract, end of introduction, captions, conclusion
     Skim,
-    /// Abstract, end of introduction, first sentence of each paragraph, conclusion
+    /// AI briefing of the whole paper: overview, main ideas, takeaways
     Summary,
     /// Only the sections named with --sections
     Sections,
@@ -210,6 +220,7 @@ fn main() -> Result<()> {
         Command::Add { pdfs } => add(&data, &pdfs),
         Command::List => list(&data),
         Command::Inspect { pdf, lines } => inspect(&data, &pdf, lines),
+        Command::Brief { pdf, again } => brief(&data, &pdf, again),
         Command::Text { pdf, listen } => {
             let script = load_script(&data, &pdf, &listen)?;
             print_script(&script);
@@ -254,6 +265,9 @@ fn setup(data: &DataDir, voice: SetupVoice) -> Result<()> {
     let mut assets = vec![pdfium];
     if voice == SetupVoice::Dictation {
         assets.extend(models::PARAKEET_V3);
+    }
+    if voice == SetupVoice::Briefing {
+        assets.push(models::QWEN35_4B);
     }
     if matches!(voice, SetupVoice::Kokoro | SetupVoice::All) {
         assets.push(models::KOKORO);
@@ -313,13 +327,72 @@ fn mode_of(listen: &ListenArgs) -> Result<Mode> {
     })
 }
 
+fn brief(data: &DataDir, pdf: &Path, again: bool) -> Result<()> {
+    let (id, paper) = analyze(&reader(data)?, data, pdf)?;
+    if again {
+        Library::new(data.clone()).delete_briefing(&id)?;
+    }
+    let briefing = briefing_for(data, &id, &paper)?;
+    println!("{}", paperradio_core::briefing::to_text(&briefing));
+    Ok(())
+}
+
+/// The saved briefing of a paper, written first if there is none.
+fn briefing_for(
+    data: &DataDir,
+    id: &str,
+    paper: &Paper,
+) -> Result<paperradio_core::briefing::Briefing> {
+    use paperradio_core::briefing::{BriefingProgress, Writer};
+    let library = Library::new(data.clone());
+    if let Some(b) = library.briefing(id)? {
+        return Ok(b);
+    }
+    eprintln!("Writing the AI briefing (once per paper, a few minutes)...");
+    let started = std::time::Instant::now();
+    let writer = Writer::load(&data.models())
+        .context("run `paperradio setup --voice briefing` first")?;
+    let mut read_done = None;
+    let briefing = writer.write(paper, &mut |p| {
+        match p {
+            BriefingProgress::Reading { done, total } => {
+                eprint!("\rReading the paper: {}%   ", done * 100 / total.max(1));
+                if done == total {
+                    read_done = Some(started.elapsed());
+                }
+            }
+            BriefingProgress::Writing { words } => eprint!("\rWriting: {words} words      "),
+            BriefingProgress::Loading => {}
+        }
+        true
+    })?;
+    eprintln!(
+        "\nDone in {:.0} s (reading took {:.0} s){}",
+        started.elapsed().as_secs_f32(),
+        read_done.unwrap_or_default().as_secs_f32(),
+        if briefing.condensed { "; the paper was shortened to fit" } else { "" }
+    );
+    library.save_briefing(id, &briefing)?;
+    Ok(briefing)
+}
+
 fn load_script(data: &DataDir, pdf: &Path, listen: &ListenArgs) -> Result<Script> {
     let mode = mode_of(listen)?;
-    let (_, paper) = analyze(&reader(data)?, data, pdf)?;
+    let (id, paper) = analyze(&reader(data)?, data, pdf)?;
     let opts = CleanOptions {
         keep_citations: listen.keep_citations,
     };
-    Ok(build_script(&paper, &mode, &opts, &data.pronunciations()?))
+    let briefing = match mode {
+        Mode::Summary => Some(briefing_for(data, &id, &paper)?),
+        _ => None,
+    };
+    Ok(build_script(
+        &paper,
+        &mode,
+        briefing.as_ref(),
+        &opts,
+        &data.pronunciations()?,
+    ))
 }
 
 fn add(data: &DataDir, pdfs: &[PathBuf]) -> Result<()> {

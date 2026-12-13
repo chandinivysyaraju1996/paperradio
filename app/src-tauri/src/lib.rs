@@ -21,6 +21,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use paperradio_core::asr::{self, Parakeet, Transcriber};
+use paperradio_core::briefing::{BriefingProgress, Writer};
 use paperradio_core::clean::{CleanOptions, clean_for_speech};
 use paperradio_core::library::{Library, LibraryEntry, PaperMeta, Position, Settings, check_id};
 use paperradio_core::models;
@@ -52,6 +53,10 @@ struct AppState {
     transcriber: Arc<Mutex<Option<Parakeet>>>,
     dictation: Mutex<Option<Dictation>>,
     downloading_dictation: AtomicBool,
+    /// Paper whose AI briefing is being written, if any (one at a time).
+    briefing: Mutex<Option<String>>,
+    cancel_briefing: Arc<AtomicBool>,
+    downloading_briefing: AtomicBool,
 }
 
 /// A dictated note being recorded.
@@ -306,6 +311,15 @@ struct PaperView {
     kinds: Vec<SectionKind>,
     /// Where to resume, as a sentence index.
     position: usize,
+    /// About the AI briefing, when one has been written.
+    briefing: Option<BriefingInfo>,
+}
+
+#[derive(Serialize)]
+struct BriefingInfo {
+    model: String,
+    created: u64,
+    condensed: bool,
 }
 
 fn script_for(lib: &Library, id: &str, mode: &Mode) -> Result<Script> {
@@ -314,9 +328,14 @@ fn script_for(lib: &Library, id: &str, mode: &Mode) -> Result<Script> {
     let opts = CleanOptions {
         keep_citations: settings.keep_citations,
     };
+    let briefing = match mode {
+        Mode::Summary => lib.briefing(id)?,
+        _ => None,
+    };
     Ok(build_script(
         &paper,
         mode,
+        briefing.as_ref(),
         &opts,
         &lib.data().pronunciations()?,
     ))
@@ -345,6 +364,11 @@ async fn open_paper(app: AppHandle, id: String, mode: Option<Mode>) -> CmdResult
                 kinds.push(s.kind);
             }
         }
+        let briefing = lib.briefing(&id)?.map(|b| BriefingInfo {
+            model: b.model,
+            created: b.created,
+            condensed: b.condensed,
+        });
         Ok(PaperView {
             meta,
             mode_key: mode.key(),
@@ -352,6 +376,7 @@ async fn open_paper(app: AppHandle, id: String, mode: Option<Mode>) -> CmdResult
             script,
             kinds,
             position,
+            briefing,
         })
     })
     .await
@@ -660,6 +685,128 @@ async fn setup_dictation(app: AppHandle) -> CmdResult<()> {
     .await
 }
 
+// --------------------------------------------------------------- briefing
+
+#[derive(Serialize)]
+struct BriefingStatus {
+    installed: bool,
+    downloading: bool,
+    size: u64,
+    /// Paper whose briefing is being written.
+    writing: Option<String>,
+}
+
+#[tauri::command]
+async fn briefing_status(app: AppHandle) -> CmdResult<BriefingStatus> {
+    blocking(app, |_, st| {
+        Ok(BriefingStatus {
+            installed: Writer::is_installed(&st.library.data().models()),
+            downloading: st.downloading_briefing.load(Ordering::SeqCst),
+            size: models::QWEN35_4B.size,
+            writing: st.briefing.lock().unwrap().clone(),
+        })
+    })
+    .await
+}
+
+/// Downloads the briefing model (one time, 2.7 GB).
+#[tauri::command]
+async fn setup_briefing(app: AppHandle) -> CmdResult<()> {
+    blocking(app, |app, st| {
+        if st.downloading_briefing.swap(true, Ordering::SeqCst) {
+            bail!("The briefing model is already downloading");
+        }
+        let mut last = 0u64;
+        let result = models::install(
+            &st.library.data().models(),
+            &models::QWEN35_4B,
+            &mut |done, total| {
+                if done - last >= 4 << 20 || done == total {
+                    last = done;
+                    let _ = app.emit("briefing-setup", Progress { done, total });
+                }
+            },
+        );
+        st.downloading_briefing.store(false, Ordering::SeqCst);
+        result.map(|_| ())
+    })
+    .await
+}
+
+#[derive(Clone, Serialize)]
+struct BriefingEvent {
+    id: String,
+    #[serde(flatten)]
+    progress: BriefingProgress,
+}
+
+/// Writes the paper's AI briefing (replacing any saved one) and saves it.
+/// Progress goes out as "briefing-progress" events. The model is loaded for
+/// the job and freed afterwards, as it needs about 3 GB of memory.
+#[tauri::command]
+async fn write_briefing(app: AppHandle, id: String) -> CmdResult<()> {
+    blocking(app, move |app, st| {
+        check_id(&id)?;
+        {
+            let mut slot = st.briefing.lock().unwrap();
+            if let Some(other) = slot.as_ref() {
+                bail!(if *other == id {
+                    "This briefing is already being written".to_string()
+                } else {
+                    "Another paper's briefing is being written; try again when it's done".to_string()
+                });
+            }
+            *slot = Some(id.clone());
+        }
+        st.cancel_briefing.store(false, Ordering::SeqCst);
+        let result = (|| {
+            let paper = st.library.paper(&id)?;
+            let emit = |progress| {
+                let _ = app.emit(
+                    "briefing-progress",
+                    BriefingEvent {
+                        id: id.clone(),
+                        progress,
+                    },
+                );
+            };
+            emit(BriefingProgress::Loading);
+            let writer = Writer::load(&st.library.data().models())?;
+            let cancel = st.cancel_briefing.clone();
+            let briefing = writer.write(&paper, &mut |p| {
+                emit(p);
+                !cancel.load(Ordering::SeqCst)
+            })?;
+            drop(writer);
+            st.library.save_briefing(&id, &briefing)?;
+            // A new briefing has new sentences: start it from the top, and
+            // make the player reload it.
+            let total = script_for(&st.library, &id, &Mode::Summary)?.sentence_count();
+            st.library
+                .save_position(&id, "summary", Position { index: 0, total })?;
+            let tag = format!("{id}|summary");
+            let mut loaded = st.loaded.lock().unwrap();
+            if loaded.as_deref() == Some(tag.as_str()) {
+                send(st, Command::Stop);
+                *loaded = None;
+            }
+            Ok(())
+        })();
+        *st.briefing.lock().unwrap() = None;
+        result
+    })
+    .await
+}
+
+#[tauri::command]
+async fn cancel_briefing(app: AppHandle) -> CmdResult<()> {
+    blocking(app, |_, st| {
+        st.cancel_briefing.store(true, Ordering::SeqCst);
+        Ok(())
+    })
+    .await
+}
+
 /// Loads the dictation model in the background if it isn't loaded yet, so it
 /// is ready by the time the user stops talking.
 fn warm_transcriber(st: &AppState) {
@@ -930,6 +1077,9 @@ pub fn run() {
             transcriber: Arc::new(Mutex::new(None)),
             dictation: Mutex::new(None),
             downloading_dictation: AtomicBool::new(false),
+            briefing: Mutex::new(None),
+            cancel_briefing: Arc::new(AtomicBool::new(false)),
+            downloading_briefing: AtomicBool::new(false),
         })
         .invoke_handler(tauri::generate_handler![
             status,
@@ -962,6 +1112,10 @@ pub fn run() {
             start_dictation,
             stop_dictation,
             cancel_dictation,
+            briefing_status,
+            setup_briefing,
+            write_briefing,
+            cancel_briefing,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Paper Radio");

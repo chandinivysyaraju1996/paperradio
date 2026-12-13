@@ -11,7 +11,7 @@ name = "paperradio"
 path = "src/main.rs"
 
 [dependencies]
-paperradio-core = { workspace = true, features = ["playback"] }
+paperradio-core = { workspace = true, features = ["playback", "briefing"] }
 anyhow.workspace = true
 clap.workspace = true
 rodio.workspace = true

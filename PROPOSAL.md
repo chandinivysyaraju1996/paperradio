@@ -17,6 +17,9 @@ the device and nothing leaves it. Proposal written 2026-12-09.
 >
 > **Decided in phase 2:** plain Svelte + Vite (not SvelteKit); listening modes Whole paper,
 > Summary, Skim and Pick sections; contents, references, statements and appendices are never read.
+> Summary became an **AI briefing** of the whole paper (NotebookLM-style overview, main ideas,
+> takeaways) written on the device by **Qwen3.5 4B Q4_K_M** through **llama.cpp (llama-cpp-2
+> 0.1.161, Metal)**, saved per paper; the extractive summary was dropped.
 >
 > **To resume in a new session:** "Read PROPOSAL.md and README.md, then continue phase 3 of Paper
 > Radio (Android), starting with step 3.1."
@@ -65,7 +68,7 @@ full of citations, equations and figures, into something you can actually follow
 - **Export notes as Markdown** with paper title, authors, section and the quoted sentence — ready
   to paste into a literature review.
 
-### 6. Summaries (later phase)
+### 6. Summaries (done in phase 2: AI briefing; the podcast stretch is still open)
 - **Extractive summaries first:** pick the key sentences of each section. Fast, never invents
   anything.
 - **On-device AI summaries second:** a small instruct model (e.g. Gemma 3 1B or Qwen 3 1.7B — check

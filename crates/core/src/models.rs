@@ -121,6 +121,21 @@ pub const PARAKEET_V3: [Asset; 4] = [
     },
 ];
 
+/// Qwen3.5 4B instruct, Q4_K_M (Alibaba Qwen, Apache-2.0; GGUF by unsloth),
+/// for AI briefings. Chosen to fit in 8 GB of memory next to the voice.
+pub const QWEN35_4B: Asset = Asset {
+    id: "qwen3.5-4b",
+    description: "Briefing model (Qwen3.5 4B, Q4_K_M)",
+    url: concat!(
+        "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/",
+        "720bb031aae5488eae5d6a78768e6d826662b2ae/Qwen3.5-4B-Q4_K_M.gguf"
+    ),
+    sha256: "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+    size: 2_740_937_888,
+    archive: Archive::PlainFile,
+    inner_dir: None,
+};
+
 /// Path of a single-file asset once installed.
 pub fn installed_file(models_dir: &Path, asset: &Asset) -> PathBuf {
     install_dir(models_dir, asset).join(file_name(asset))
@@ -365,7 +380,8 @@ pub fn install(
 mod tests {
     use super::*;
 
-    const ALL: [Asset; 8] = [
+    const ALL: [Asset; 9] = [
+        QWEN35_4B,
         KOKORO,
         PIPER_LESSAC,
         PDFIUM_MAC_ARM64,
@@ -381,7 +397,8 @@ mod tests {
         for a in ALL {
             assert!(
                 a.url.starts_with("https://github.com/")
-                    || a.url.starts_with("https://huggingface.co/csukuangfj/"),
+                    || a.url.starts_with("https://huggingface.co/csukuangfj/")
+                    || a.url.starts_with("https://huggingface.co/unsloth/"),
                 "{}",
                 a.url
             );

@@ -52,7 +52,31 @@ export interface PaperView {
   script: Script;
   kinds: SectionKind[];
   position: number;
+  /** About the AI briefing (Summary mode), once one has been written. */
+  briefing: BriefingInfo | null;
 }
+
+export interface BriefingInfo {
+  model: string;
+  created: number;
+  /** The paper was too long for the model and was shortened first. */
+  condensed: boolean;
+}
+
+export interface BriefingStatus {
+  installed: boolean;
+  downloading: boolean;
+  size: number;
+  /** Paper whose briefing is being written. */
+  writing: string | null;
+}
+
+export type BriefingProgress =
+  | { stage: "loading" }
+  | { stage: "reading"; done: number; total: number }
+  | { stage: "writing"; words: number };
+
+export type BriefingEvent = BriefingProgress & { id: string };
 
 export interface Status {
   tag: string | null;

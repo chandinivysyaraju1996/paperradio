@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::briefing::{Briefing, part_kind};
 use crate::clean::{Acronyms, CleanOptions, Pronunciations, clean_for_speech, learn_acronyms};
 use crate::layout::BlockKind;
 use crate::sentences::{split_long, split_sentences};
@@ -18,10 +19,9 @@ pub enum Mode {
     /// About five minutes: abstract, end of the introduction, figure and
     /// table captions, and the conclusion.
     Skim,
-    /// The paper's argument in a fraction of the time: the abstract, the
-    /// end of the introduction, the first sentence of every paragraph
-    /// (its topic sentence; only the first paragraph of background and
-    /// related work) and the conclusion. Nothing is reworded.
+    /// The AI briefing of the whole paper (overview, main ideas,
+    /// takeaways), written by an on-device model; see [`crate::briefing`].
+    /// Empty apart from the title until a briefing has been written.
     Summary,
     /// Only the named section kinds, e.g. methods and results.
     Sections(Vec<SectionKind>),
@@ -225,10 +225,12 @@ fn excluded_from_full(kind: SectionKind) -> bool {
     )
 }
 
-/// Builds the spoken script for `paper` in the given mode.
+/// Builds the spoken script for `paper` in the given mode. Summary mode
+/// reads `briefing`.
 pub fn build_script(
     paper: &Paper,
     mode: &Mode,
+    briefing: Option<&Briefing>,
     opts: &CleanOptions,
     pron: &Pronunciations,
 ) -> Script {
@@ -268,41 +270,14 @@ pub fn build_script(
             }
         }
         Mode::Summary => {
-            let intro_last = paper
-                .sections_of(SectionKind::Introduction)
-                .flat_map(body)
-                .filter(|p| p.kind == BlockKind::Paragraph)
-                .last()
-                .cloned();
-            for section in paper
-                .sections
-                .iter()
-                .filter(|s| !excluded_from_full(s.kind))
-            {
-                b.chapter(&section.title, section.kind, true);
-                let whole = matches!(
-                    section.kind,
-                    SectionKind::Abstract | SectionKind::Conclusion
-                );
-                // Related work: what each part is about, not every study.
-                let limit = if section.kind == SectionKind::Background {
-                    1
-                } else {
-                    usize::MAX
-                };
-                for p in body(section)
-                    .filter(|p| p.kind == BlockKind::Paragraph)
-                    .take(limit)
-                {
-                    if whole || intro_last.as_ref() == Some(p) {
-                        // The research question usually closes the introduction.
-                        b.paragraph(p);
-                    } else if let Some(first) = split_sentences(&p.text).into_iter().next() {
-                        b.paragraph(&Paragraph {
-                            text: first,
-                            ..p.clone()
-                        });
-                    }
+            for part in briefing.map(|b| b.parts.as_slice()).unwrap_or_default() {
+                b.chapter(&part.title, part_kind(&part.title), true);
+                for text in &part.paragraphs {
+                    b.paragraph(&Paragraph {
+                        page: 0,
+                        kind: BlockKind::Paragraph,
+                        text: text.clone(),
+                    });
                 }
             }
         }
@@ -487,51 +462,37 @@ mod tests {
     }
 
     #[test]
-    fn summary_mode_reads_topic_sentences() {
-        let mut p = paper();
-        p.sections[3].paragraphs.push(para(
-            BlockKind::Paragraph,
-            "We trained it for long. It took days. Nobody slept.",
-        ));
-        let s = build_script(
-            &p,
-            &Mode::Summary,
-            &CleanOptions::default(),
-            &Pronunciations::default(),
-        );
+    fn summary_mode_reads_the_briefing() {
+        use crate::briefing::BriefingPart;
+        let briefing = Briefing {
+            parts: vec![
+                BriefingPart {
+                    title: "Overview".into(),
+                    paragraphs: vec!["The CNN wins. It is 3% better.".into()],
+                },
+                BriefingPart {
+                    title: "Takeaways".into(),
+                    paragraphs: vec!["Depth helps.".into()],
+                },
+            ],
+            model: "test".into(),
+            created: 0,
+            condensed: false,
+        };
+        let opts = CleanOptions::default();
+        let pron = Pronunciations::default();
+        let s = build_script(&paper(), &Mode::Summary, Some(&briefing), &opts, &pron);
         let t = texts(&s);
-        let titles: Vec<&str> = t.iter().map(|(t, _)| t.as_str()).collect();
-        assert_eq!(
-            titles,
-            [
-                "Deep Things",
-                "Abstract",
-                "1 Introduction",
-                "2 Methods",
-                "3 Discussion",
-                "4 Conclusion"
-            ],
-            "statements, references and lists are left out"
-        );
-        assert_eq!(
-            t[2].1,
-            [
-                "Introduction.",
-                "Intro one.",
-                "Intro two.",
-                "We contribute X."
-            ],
-            "the last paragraph of the introduction is read whole"
-        );
-        assert_eq!(
-            t[3].1,
-            [
-                "Methods.",
-                "We used a convolutional neural network (C N N).",
-                "We trained it for long."
-            ],
-            "first sentence of each paragraph; no captions or equations"
-        );
+        assert_eq!(t[0].0, "Deep Things");
+        assert_eq!(t[1].0, "Overview");
+        assert_eq!(t[1].1[0], "Overview.");
+        assert_eq!(s.chapters[1].kind, SectionKind::Abstract);
+        assert_eq!(s.chapters[2].kind, SectionKind::Conclusion);
+        assert!(t[1].1[1].starts_with("The C N N wins."), "{:?}", t[1].1);
+        assert_eq!(t[2].1, ["Takeaways.", "Depth helps."]);
+        // Without a briefing only the title is there.
+        let empty = build_script(&paper(), &Mode::Summary, None, &opts, &pron);
+        assert_eq!(empty.chapters.len(), 1);
         assert_eq!(Mode::from_key("summary"), Some(Mode::Summary));
     }
 
@@ -552,6 +513,7 @@ mod tests {
         let s = build_script(
             &paper(),
             &Mode::Full,
+            None,
             &CleanOptions::default(),
             &Pronunciations::default(),
         );
@@ -614,6 +576,7 @@ mod tests {
         let s = build_script(
             &paper(),
             &Mode::Skim,
+            None,
             &CleanOptions::default(),
             &Pronunciations::default(),
         );
@@ -644,6 +607,7 @@ mod tests {
         let s = build_script(
             &p,
             &Mode::Skim,
+            None,
             &CleanOptions::default(),
             &Pronunciations::default(),
         );
@@ -659,6 +623,7 @@ mod tests {
         let s = build_script(
             &paper(),
             &mode,
+            None,
             &CleanOptions::default(),
             &Pronunciations::default(),
         );
