@@ -110,6 +110,14 @@ Entries match whole words and ignore case. Test them with
   to fix a transcription, and save or copy everything as Markdown, grouped
   by chapter with page numbers.
 
+## Media keys and Now Playing (desktop app)
+
+The Mac's play/pause, next and previous keys control Paper Radio, as do the
+same buttons in Control Center, on AirPods and on other headphones. Next and
+previous jump by chapter, like the chapter buttons in the player bar. Control
+Center's Now Playing shows the paper's title, the section being read and the
+listening mode.
+
 ## Data folder
 
 ```text

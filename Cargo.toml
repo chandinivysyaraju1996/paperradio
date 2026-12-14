@@ -34,6 +34,11 @@ tempfile = "3.27.0"
 tauri = "=2.12.7"
 tauri-build = "=2.7.6"
 tauri-plugin-dialog = "=2.8.4"
+# Media keys and Now Playing on macOS (the app crate).
+objc2 = "=0.6.5"
+objc2-foundation = { version = "=0.3.2", default-features = false }
+objc2-media-player = { version = "=0.3.2", default-features = false }
+block2 = "=0.6.2"
 
 # llama.cpp is unusably slow unoptimised; build it optimised in debug too.
 [profile.dev.package.llama-cpp-sys-2]

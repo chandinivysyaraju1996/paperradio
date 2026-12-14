@@ -10,6 +10,11 @@
 //! - `export-done`     the export report; `export-error` a message
 //! - `dictation-setup`  { done, total } while the dictation model downloads
 //! - `dictation-level`  microphone loudness 0–1 while recording
+//!
+//! The Mac's media keys and Now Playing widget are handled here too, in
+//! [`media`], without the UI.
+
+mod media;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -57,6 +62,8 @@ struct AppState {
     briefing: Mutex<Option<String>>,
     cancel_briefing: Arc<AtomicBool>,
     downloading_briefing: AtomicBool,
+    /// What the media keys and Now Playing see of the player.
+    now_playing: Arc<Mutex<media::NowPlaying>>,
 }
 
 /// A dictated note being recorded.
@@ -414,6 +421,7 @@ fn ensure_player(app: &AppHandle, st: &AppState) -> Result<()> {
     let app = app.clone();
     let lib = st.library.clone();
     let loaded = st.loaded.clone();
+    let now_playing = st.now_playing.clone();
     let saved: Mutex<Option<(String, usize)>> = Mutex::new(None);
     let player = Player::spawn(
         RodioOut::open,
@@ -437,6 +445,16 @@ fn ensure_player(app: &AppHandle, st: &AppState) -> Result<()> {
                         );
                         *last = Some(now);
                     }
+                }
+                let shown = now_playing.lock().unwrap().update(media::Status {
+                    tag: s.tag.as_deref(),
+                    index: s.index,
+                    chapter: s.chapter,
+                    playing: s.playing,
+                    finished: s.finished,
+                });
+                if let Some(info) = shown {
+                    let _ = app.run_on_main_thread(move || media::show(info.as_ref()));
                 }
                 let _ = app.emit("player", &s);
             }
@@ -467,6 +485,22 @@ async fn play(
         ensure_player(app, st)?;
         let tag = format!("{id}|{}", mode.key());
         *st.loaded.lock().unwrap() = Some(tag.clone());
+        st.now_playing.lock().unwrap().load(media::Loaded {
+            tag: tag.clone(),
+            title: script.title.clone(),
+            mode: mode_name(&mode),
+            chapters: script.chapters.iter().map(|c| c.title.clone()).collect(),
+            starts: script
+                .chapters
+                .iter()
+                .scan(0, |next, c| {
+                    let start = *next;
+                    *next += c.sentences.len();
+                    Some(start)
+                })
+                .collect(),
+            total: script.sentence_count(),
+        });
         send(
             st,
             Command::Load {
@@ -507,6 +541,50 @@ async fn seek(app: AppHandle, index: usize) -> CmdResult<()> {
     .await
 }
 
+/// The listening mode as the UI names it, for Now Playing.
+fn mode_name(mode: &Mode) -> String {
+    match mode {
+        Mode::Full => "Whole paper".into(),
+        Mode::Skim => "Skim".into(),
+        Mode::Summary => "Summary".into(),
+        Mode::Sections(kinds) => kinds
+            .iter()
+            .map(|k| {
+                let name = k.name();
+                name[..1].to_uppercase() + &name[1..]
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
+/// A media key (keyboard, Control Center, headphones). Returns false when
+/// nothing is loaded to act on. Runs on the main thread.
+fn media_action(app: &AppHandle, action: media::Action) -> bool {
+    let st = app.state::<AppState>();
+    let cmd = match action {
+        media::Action::Play => Command::Play,
+        media::Action::Pause => Command::Pause,
+        media::Action::Toggle => Command::Toggle,
+        media::Action::Next | media::Action::Previous => {
+            let target = st.now_playing.lock().unwrap().target(action);
+            match target {
+                Some(index) => Command::Seek(index),
+                // Loaded but already in the last chapter: nothing to do.
+                None => return st.loaded.lock().unwrap().is_some(),
+            }
+        }
+    };
+    let player = st.player.lock().unwrap();
+    match player.as_ref() {
+        Some(p) if st.loaded.lock().unwrap().is_some() => {
+            p.send(cmd);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Speaks a short text (cleaned and with your pronunciations), e.g. to try
 /// a voice or a pronunciation fix. Replaces whatever is playing.
 #[tauri::command]
@@ -522,6 +600,14 @@ async fn say(app: AppHandle, text: Option<String>) -> CmdResult<()> {
             bail!("nothing to say");
         }
         ensure_player(app, st)?;
+        st.now_playing.lock().unwrap().load(media::Loaded {
+            tag: PREVIEW_TAG.into(),
+            title: "Voice preview".into(),
+            mode: "Paper Radio".into(),
+            chapters: vec![],
+            starts: vec![0],
+            total: 1,
+        });
         send(
             st,
             Command::Load {
@@ -1080,6 +1166,12 @@ pub fn run() {
             briefing: Mutex::new(None),
             cancel_briefing: Arc::new(AtomicBool::new(false)),
             downloading_briefing: AtomicBool::new(false),
+            now_playing: Arc::new(Mutex::new(media::NowPlaying::default())),
+        })
+        .setup(|app| {
+            let handle = app.handle().clone();
+            media::listen(move |action| media_action(&handle, action));
+            Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             status,

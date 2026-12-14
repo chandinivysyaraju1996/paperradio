@@ -20,3 +20,17 @@ serde.workspace = true
 serde_json.workspace = true
 tauri = { workspace = true, features = [] }
 tauri-plugin-dialog.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+block2.workspace = true
+objc2-foundation = { workspace = true, features = ["std", "NSDictionary", "NSString", "NSValue"] }
+objc2-media-player = { workspace = true, features = [
+    "std",
+    "block2",
+    "MPMediaItem",
+    "MPNowPlayingInfoCenter",
+    "MPRemoteCommand",
+    "MPRemoteCommandCenter",
+    "MPRemoteCommandEvent",
+] }
