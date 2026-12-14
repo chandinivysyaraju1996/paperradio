@@ -36,9 +36,31 @@ playback = ["dep:rodio"]
 record = ["dep:cpal"]
 # AI briefings written by a small on-device language model (llama.cpp).
 briefing = ["dep:llama-cpp-2"]
+# Reads scanned papers with Apple's Vision text recognition (macOS only;
+# elsewhere it does nothing).
+ocr = ["dep:objc2", "dep:objc2-foundation", "dep:objc2-vision"]
 
 [dev-dependencies]
 tempfile.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 llama-cpp-2 = { workspace = true, optional = true, features = ["metal"] }
+objc2 = { workspace = true, optional = true }
+objc2-foundation = { workspace = true, optional = true, features = [
+    "std",
+    "NSArray",
+    "NSData",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSError",
+    "NSString",
+] }
+objc2-vision = { workspace = true, optional = true, features = [
+    "std",
+    "objc2-core-foundation",
+    "VNObservation",
+    "VNRecognizeTextRequest",
+    "VNRequest",
+    "VNRequestHandler",
+    "VNTypes",
+] }

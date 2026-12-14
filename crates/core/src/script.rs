@@ -394,6 +394,7 @@ mod tests {
     fn paper() -> Paper {
         Paper {
             title: Some("Deep Things".into()),
+            scanned_pages: vec![],
             sections: vec![
                 sec(
                     "Front matter",

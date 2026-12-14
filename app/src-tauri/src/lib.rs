@@ -6,6 +6,7 @@
 //! - `player`          playback status (current sentence, playing, buffering)
 //! - `player-error`    a message, e.g. the voice failed to load
 //! - `setup-progress`  { id, done, total } while models download
+//! - `import-progress` { file, done, total } while scanned pages are read (OCR)
 //! - `export-progress` { done, total, chapter } while exporting audio
 //! - `export-done`     the export report; `export-error` a message
 //! - `dictation-setup`  { done, total } while the dictation model downloads
@@ -219,6 +220,14 @@ struct ImportFailure {
     error: String,
 }
 
+#[derive(Clone, Serialize)]
+struct ImportProgress {
+    file: String,
+    /// Scanned pages read so far, of `total`.
+    done: usize,
+    total: usize,
+}
+
 #[derive(Serialize)]
 struct ImportResult {
     imported: Vec<PaperMeta>,
@@ -227,7 +236,7 @@ struct ImportResult {
 
 #[tauri::command]
 async fn import_pdfs(app: AppHandle, paths: Vec<String>) -> CmdResult<ImportResult> {
-    blocking(app, move |_, st| {
+    blocking(app, move |app, st| {
         let mut result = ImportResult {
             imported: vec![],
             failed: vec![],
@@ -242,7 +251,12 @@ async fn import_pdfs(app: AppHandle, paths: Vec<String>) -> CmdResult<ImportResu
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
             let outcome = if is_pdf {
-                with_reader(st, |reader| st.library.import(reader, &path))
+                with_reader(st, |reader| {
+                    st.library.import_with(reader, &path, &mut |done, total| {
+                        let file = file.clone();
+                        let _ = app.emit("import-progress", ImportProgress { file, done, total });
+                    })
+                })
             } else {
                 Err(anyhow::anyhow!("not a PDF"))
             };
@@ -320,6 +334,8 @@ struct PaperView {
     position: usize,
     /// About the AI briefing, when one has been written.
     briefing: Option<BriefingInfo>,
+    /// Pages read with OCR because they were scanned images.
+    scanned_pages: usize,
 }
 
 #[derive(Serialize)]
@@ -365,8 +381,10 @@ async fn open_paper(app: AppHandle, id: String, mode: Option<Mode>) -> CmdResult
             .map(|p| p.index)
             .filter(|&i| i < total)
             .unwrap_or(0);
+        let paper = lib.paper(&id)?;
+        let scanned_pages = paper.scanned_pages.len();
         let mut kinds = vec![];
-        for s in lib.paper(&id)?.sections {
+        for s in paper.sections {
             if s.kind != SectionKind::Front && !kinds.contains(&s.kind) {
                 kinds.push(s.kind);
             }
@@ -384,6 +402,7 @@ async fn open_paper(app: AppHandle, id: String, mode: Option<Mode>) -> CmdResult
             kinds,
             position,
             briefing,
+            scanned_pages,
         })
     })
     .await

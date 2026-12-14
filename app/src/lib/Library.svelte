@@ -2,12 +2,14 @@
   import { onMount } from "svelte";
   import { api, errorText } from "./api";
   import { formatDay } from "./format";
-  import type { LibraryEntry } from "./types";
+  import type { ImportProgress, LibraryEntry } from "./types";
 
   let { onopen }: { onopen: (id: string) => void } = $props();
 
   let entries = $state<LibraryEntry[] | null>(null);
   let reading = $state<string[]>([]);
+  /** Set while a scanned PDF's pages are being read. */
+  let scanning = $state<ImportProgress | null>(null);
   let problems = $state<{ file: string; error: string }[]>([]);
   let dragging = $state(false);
   let error = $state("");
@@ -36,6 +38,7 @@
       problems = [...problems, { file: reading.join(", "), error: errorText(e) }];
     } finally {
       reading = [];
+      scanning = null;
       await refresh();
     }
   }
@@ -68,8 +71,12 @@
   onMount(() => {
     refresh();
     const stop = api.onFileDrop(add, (over) => (dragging = over));
+    const stopProgress = api.listen<ImportProgress>("import-progress", (p) => {
+      scanning = p.done < p.total ? p : null;
+    });
     return () => {
       stop.then((f) => f());
+      stopProgress.then((f) => f());
     };
   });
 </script>
@@ -80,7 +87,12 @@
     <button class="primary" onclick={choose} disabled={reading.length > 0}>Add PDFs</button>
   </header>
 
-  {#if reading.length}
+  {#if scanning}
+    <p class="status" role="status">
+      {scanning.file} is a scanned paper. Reading its text from the page images: page
+      {scanning.done + 1} of {scanning.total}…
+    </p>
+  {:else if reading.length}
     <p class="status" role="status">
       Finding the sections in {reading.join(", ")}…
     </p>

@@ -459,6 +459,13 @@ fn inspect(data: &DataDir, pdf: &Path, show_lines: bool) -> Result<()> {
     }
 
     let (id, paper) = analyze(&reader, data, pdf)?;
+    if !paper.scanned_pages.is_empty() {
+        println!(
+            "Scanned pages read with OCR: {} of {}",
+            paper.scanned_pages.len(),
+            extracted.pages.len()
+        );
+    }
     print_paper(&paper);
     println!("\nSaved to {}", data.paper(&id).display());
     Ok(())

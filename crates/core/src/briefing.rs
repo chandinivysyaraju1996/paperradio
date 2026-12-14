@@ -486,6 +486,7 @@ mod tests {
         use BlockKind::{Caption, Equation, Paragraph as Text};
         Paper {
             title: Some("Deep Things".into()),
+            scanned_pages: vec![],
             sections: vec![
                 sec("Front matter", SectionKind::Front, vec![para(Text, "A. Author, B. Author and C. Author")]),
                 sec("Abstract", SectionKind::Abstract, vec![para(Text, "We study deep things in detail.")]),

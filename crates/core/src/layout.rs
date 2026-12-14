@@ -481,7 +481,12 @@ pub fn group_blocks(lines: &[Line]) -> Vec<Block> {
             let size_close = (prev.font_size - line.font_size).abs() < 0.6;
             let gap = prev.y0 - line.y1;
             let normal_gap = gap > -0.5 * line.font_size && gap < 0.8 * line.font_size;
-            let heading_run = b.block.kind == BlockKind::Heading && heading && size_close;
+            // A numbered heading starts its own heading, even right after
+            // another one ("3. Method" then "3.1. Setup").
+            let heading_run = b.block.kind == BlockKind::Heading
+                && heading
+                && size_close
+                && !NUMBERED_HEADING.is_match(text);
             let paragraph_run = b.block.kind != BlockKind::Heading && !heading;
             // First-line indent after a finished sentence starts a new
             // paragraph (many templates add no extra space between them).
@@ -1043,6 +1048,31 @@ mod tests {
         assert!(!looks_like_equation_or_table(
             "The loss is minimised with Adam at a rate of 0.001."
         ));
+    }
+
+    #[test]
+    fn stacked_numbered_headings_stay_apart() {
+        // Same size and weight, as in a scanned paper: "3. …" then "3.1. …".
+        let bold = |top: f32, text: &str| Line {
+            bold: true,
+            ..line(0, 50.0, 300.0, top, text, 10.0)
+        };
+        let lines = vec![
+            bold(700.0, "3. Deep Residual Learning"),
+            bold(684.0, "3.1. Residual Learning"),
+            line(0, 50.0, 300.0, 668.0, "Let us consider H(x) as an underlying mapping.", 10.0),
+        ];
+        let blocks = group_blocks(&lines);
+        let found: Vec<(BlockKind, &str)> =
+            blocks.iter().map(|b| (b.kind, b.text.as_str())).collect();
+        assert_eq!(
+            found,
+            [
+                (BlockKind::Heading, "3. Deep Residual Learning"),
+                (BlockKind::Heading, "3.1. Residual Learning"),
+                (BlockKind::Paragraph, "Let us consider H(x) as an underlying mapping."),
+            ]
+        );
     }
 
     #[test]

@@ -252,6 +252,12 @@
           {/each}
         </fieldset>
       {/if}
+      {#if view.scanned_pages > 0}
+        <p class="hint">
+          Scanned paper: its text was read from the page images on this Mac, so expect the odd
+          misread word.
+        </p>
+      {/if}
 
       <div class="tabs" role="tablist" aria-label="Sidebar">
         <button role="tab" aria-selected={tab === "chapters"} class:on={tab === "chapters"} onclick={() => (tab = "chapters")}>Chapters</button>

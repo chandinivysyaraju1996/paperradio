@@ -54,6 +54,8 @@ export interface PaperView {
   position: number;
   /** About the AI briefing (Summary mode), once one has been written. */
   briefing: BriefingInfo | null;
+  /** Pages read with OCR because they were scanned images. */
+  scanned_pages: number;
 }
 
 export interface BriefingInfo {
@@ -124,6 +126,13 @@ export interface VoiceInfo {
   name: string;
   accent: string;
   gender: string;
+}
+
+/** While scanned pages are read with OCR during an import. */
+export interface ImportProgress {
+  file: string;
+  done: number;
+  total: number;
 }
 
 export interface ImportResult {

@@ -1,6 +1,7 @@
 // A stand-in backend for previewing the UI in a plain browser (`npm run dev`).
 // Add `?setup` to the URL to see the first-run download screen, `?nodictation`
-// to see the dictation model download, `?nobriefing` for the briefing model's.
+// to see the dictation model download, `?nobriefing` for the briefing model's,
+// `?scanned` to add and open papers as if they were scanned.
 import type { Backend } from "./backend";
 import type {
   AppStatus, LibraryEntry, Mode, NoteKind, NoteView, PaperView, Role, Script, SectionKind,
@@ -145,8 +146,16 @@ const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
   },
   list_papers: () => papers.map((p) => ({ ...p })),
   async import_pdfs(args) {
-    await wait(700);
     const paths = args.paths as string[];
+    // Files named "scan…" act like scanned papers: their pages are read first.
+    for (const p of paths.filter((p) => /scan/i.test(p))) {
+      const file = p.split("/").pop() ?? p;
+      for (let done = 0; done <= 4; done++) {
+        emit("import-progress", { file, done, total: 4 });
+        await wait(400);
+      }
+    }
+    await wait(700);
     const imported = paths.map((p, i) => {
       const file = p.split("/").pop() ?? p;
       const meta = { id: `00000000000000${i}${i}`, title: file.replace(/\.pdf$/i, ""), file_name: file, added: now };
@@ -169,6 +178,7 @@ const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
       kinds: ["abstract", "introduction", "methods", "results", "conclusion", "references"],
       position: mode.kind === "full" ? 9 : 0,
       briefing: briefed ? { model: "Qwen3.5 4B", created: Date.now() / 1000, condensed: false } : null,
+      scanned_pages: scanned ? 12 : 0,
     };
   },
   play(args) {
@@ -302,6 +312,7 @@ const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
 
 let briefingInstalled = !(typeof location !== "undefined" && location.search.includes("nobriefing"));
 let briefed = false;
+const scanned = typeof location !== "undefined" && location.search.includes("scanned");
 let briefingFor: string | null = null;
 let stopBriefing = false;
 const mockBriefing: typeof sample = [
@@ -351,7 +362,7 @@ export const backend: Backend = {
     handlers.set(event, set);
     return () => set.delete(handler as Handler);
   },
-  pickPdfs: async () => ["/Users/me/Downloads/2310.06825v1.pdf"],
+  pickPdfs: async () => [`/Users/me/Downloads/${scanned ? "scanned-paper" : "2310.06825v1"}.pdf`],
   pickSavePath: async (name) => `/Users/me/Documents/${name}`,
   confirm: async (message) => window.confirm(message),
   onFileDrop: async () => () => {},

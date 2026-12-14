@@ -1,5 +1,6 @@
 //! PDF text extraction with PDFium: characters → positioned lines per page,
-//! plus the document's bookmark titles.
+//! plus the document's bookmark titles. Scanned pages, which have no text,
+//! are rendered and read with OCR (see [`crate::ocr`]).
 
 use std::path::Path;
 
@@ -7,6 +8,7 @@ use anyhow::{Context, Result};
 use pdfium_render::prelude::*;
 
 use crate::layout::{Line, Page};
+use crate::ocr::{self, Bitmap, Recognizer};
 
 /// What we take out of a PDF before any layout analysis.
 #[derive(Clone, Debug)]
@@ -14,10 +16,13 @@ pub struct Extracted {
     pub pages: Vec<Page>,
     /// Bookmark (outline) titles, depth-first.
     pub outline: Vec<String>,
+    /// Pages (0-based) whose text was recognised from the page image.
+    pub recognized: Vec<usize>,
 }
 
 pub struct PdfReader {
     pdfium: Pdfium,
+    recognizer: Option<Box<dyn Recognizer>>,
 }
 
 /// File name of the PDFium library inside the installed asset.
@@ -41,10 +46,43 @@ impl PdfReader {
         })?;
         Ok(Self {
             pdfium: Pdfium::new(bindings),
+            recognizer: ocr::system_recognizer(),
         })
     }
 
+    /// Replaces the text recogniser used for scanned pages (`None`: leave
+    /// them empty).
+    pub fn set_recognizer(&mut self, recognizer: Option<Box<dyn Recognizer>>) {
+        self.recognizer = recognizer;
+    }
+
+    /// Whether scanned pages can be read.
+    pub fn can_recognize(&self) -> bool {
+        self.recognizer.is_some()
+    }
+
+    /// Renders one page (0-based) for text recognition.
+    pub fn render_page(&self, path: &Path, index: usize) -> Result<Bitmap> {
+        let document = self
+            .pdfium
+            .load_pdf_from_file(path, None)
+            .with_context(|| format!("opening {}", path.display()))?;
+        let page = document.pages().get(index as i32)?;
+        render(&page)
+    }
+
+    /// Extracts every page's lines, reading scanned pages with OCR.
     pub fn extract(&self, path: &Path) -> Result<Extracted> {
+        self.extract_with(path, &mut |_, _| {})
+    }
+
+    /// Like [`Self::extract`]; `on_recognize(done, total)` reports progress
+    /// through the scanned pages, which take a moment each.
+    pub fn extract_with(
+        &self,
+        path: &Path,
+        on_recognize: &mut dyn FnMut(usize, usize),
+    ) -> Result<Extracted> {
         let document = self
             .pdfium
             .load_pdf_from_file(path, None)
@@ -71,8 +109,57 @@ impl PdfReader {
                 lines,
             });
         }
-        Ok(Extracted { pages, outline })
+
+        let mut recognized = vec![];
+        if let Some(recognizer) = &self.recognizer {
+            let todo = ocr::pages_to_recognize(&pages);
+            for (done, &index) in todo.iter().enumerate() {
+                on_recognize(done, todo.len());
+                let page = document.pages().get(index as i32)?;
+                let image = render(&page)?;
+                let found = recognizer
+                    .recognize(&image)
+                    .with_context(|| format!("reading the scanned page {}", index + 1))?;
+                let p = &mut pages[index];
+                p.lines = ocr::to_lines(index, p.width, p.height, found);
+                ocr::mark_bold(&mut p.lines, &image, p.width, p.height);
+                recognized.push(index);
+            }
+            if !todo.is_empty() {
+                on_recognize(todo.len(), todo.len());
+            }
+        }
+        Ok(Extracted {
+            pages,
+            outline,
+            recognized,
+        })
     }
+}
+
+/// Renders a page in grey at [`ocr::RENDER_SCALE`] pixels per point.
+fn render(page: &PdfPage) -> Result<Bitmap> {
+    let config = PdfRenderConfig::new()
+        .scale_page_by_factor(ocr::RENDER_SCALE)
+        .use_grayscale_rendering(true)
+        .render_form_data(false);
+    let bitmap = page.render_with_config(&config)?;
+    let (width, height) = (bitmap.width() as usize, bitmap.height() as usize);
+    let mut rgba = bitmap.as_rgba_bytes();
+    // Grey bitmaps come back with one byte per pixel.
+    if rgba.len() == width * height {
+        rgba = rgba.iter().flat_map(|&g| [g, g, g, 255]).collect();
+    }
+    anyhow::ensure!(
+        rgba.len() == width * height * 4,
+        "unexpected bitmap size {} for {width}×{height}",
+        rgba.len()
+    );
+    Ok(Bitmap {
+        width,
+        height,
+        rgba,
+    })
 }
 
 #[derive(Default)]

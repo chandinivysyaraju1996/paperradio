@@ -8,7 +8,8 @@ the device and nothing leaves it. Proposal written 2026-12-09.
 > Tauri 2 + Svelte 5) built. Phase 3 (Android) is planned below; its toolchain is not installed yet.
 > Research notes (phase 4) built ahead of Android, on the desktop: bookmarks, dictation with
 > Parakeet v3 int8 via sherpa-onnx and cpal, Markdown export. Mac media keys and Now Playing
-> through MediaPlayer (objc2-media-player), not souvlaki.
+> through MediaPlayer (objc2-media-player), not souvlaki. Scanned papers read with Apple's Vision
+> text recognition (objc2-vision), not PaddleOCR, on the Mac.
 > Architecture: **Rust core + one Svelte UI on every platform via Tauri 2**, with small native
 > Kotlin/Swift plugins for audio and microphone.
 >
@@ -37,7 +38,8 @@ full of citations, equations and figures, into something you can actually follow
 - **Detect sections automatically:** Abstract, Introduction, Methods, Results, Discussion,
   References — from the PDF's bookmarks when present, otherwise from font size and position.
 - **Correct reading order:** handle two-column layouts; skip running headers, footers, page numbers.
-- **Scanned papers:** fall back to OCR (PaddleOCR) for image-only PDFs.
+- **Scanned papers:** fall back to OCR for image-only PDFs (done on macOS with Apple's Vision;
+  Android needs its own recogniser, e.g. ML Kit or PaddleOCR, behind `ocr::Recognizer`).
 
 ### 2. Cleanup for listening (the main feature)
 - Remove or soften citations like `[12]` and `(Smith et al., 2020)` — setting to keep them.
@@ -177,7 +179,7 @@ cross-platform side.
 |---|---|---|
 | Voice | Kokoro (natural) or Piper (lighter), via sherpa-onnx | ~60–350 MB |
 | Dictated notes | Parakeet TDT 0.6b v3 int8 or Whisper small int8 (same as Talk to Me) | 375–671 MB |
-| Scanned PDFs | PaddleOCR (PP-OCR) ONNX | ~15 MB |
+| Scanned PDFs | Apple Vision on macOS (built in); PaddleOCR (PP-OCR) ONNX or ML Kit on Android | 0 / ~15 MB |
 | Summaries (phase 6) | Small LLM | ~0.7–1.5 GB, optional |
 
 Downloaded by the Rust core (resumable HTTP range requests, size + SHA-256 check). On iOS the app

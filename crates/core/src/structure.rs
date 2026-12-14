@@ -96,6 +96,9 @@ pub struct Section {
 pub struct Paper {
     pub title: Option<String>,
     pub sections: Vec<Section>,
+    /// Pages (0-based) that were scanned images, read with OCR.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scanned_pages: Vec<usize>,
 }
 
 impl Paper {
@@ -453,7 +456,11 @@ pub fn build_paper(blocks: Vec<Block>, outline: &[String]) -> Paper {
     }
 
     sections.retain(|s| !(s.kind == SectionKind::Front && s.paragraphs.is_empty()));
-    Paper { title, sections }
+    Paper {
+        title,
+        sections,
+        scanned_pages: vec![],
+    }
 }
 
 #[cfg(test)]

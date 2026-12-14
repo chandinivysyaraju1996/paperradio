@@ -96,6 +96,16 @@ Entries match whole words and ignore case. Test them with
 - Moves figure and table captions to the end of their section, so they don't
   interrupt sentences.
 
+## Scanned papers
+
+A scanned PDF's pages are images with no text in them. On a Mac, Paper Radio
+reads them with the text recognition built into macOS (Vision): offline, with
+nothing to download. It takes a second or two per page when the paper is
+added. Sections, cleanup and listening modes then work as for any other paper.
+Headings are found from their numbering and from how dark they are printed,
+since a scan has no font information. Expect the odd misread word. Other
+platforms can't read scanned pages yet.
+
 ## Notes while listening (desktop app)
 
 - **Bookmark** the sentence you're hearing: press `B` or the bookmark button.

@@ -19,7 +19,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::notes::{self, Anchor, Note, NoteKind};
-use crate::paper::{DataDir, analyze, read_json, write_json};
+use crate::paper::{DataDir, analyze_with, read_json, write_json};
 use crate::pdf::PdfReader;
 use crate::structure::Paper;
 use crate::tts::{DEFAULT_KOKORO_VOICE, Engine};
@@ -131,7 +131,18 @@ impl Library {
     /// Analyses a PDF and adds it to the library. Importing the same file
     /// again re-analyses it but keeps its date and listening positions.
     pub fn import(&self, reader: &PdfReader, pdf: &Path) -> Result<PaperMeta> {
-        let (id, paper) = analyze(reader, &self.data, pdf)?;
+        self.import_with(reader, pdf, &mut |_, _| {})
+    }
+
+    /// Like [`Self::import`]; `on_recognize(done, total)` reports progress
+    /// through scanned pages being read with OCR.
+    pub fn import_with(
+        &self,
+        reader: &PdfReader,
+        pdf: &Path,
+        on_recognize: &mut dyn FnMut(usize, usize),
+    ) -> Result<PaperMeta> {
+        let (id, paper) = analyze_with(reader, &self.data, pdf, on_recognize)?;
         let file_name = pdf
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -461,6 +472,7 @@ mod tests {
     fn falls_back_to_file_name_for_title() {
         let paper = Paper {
             title: None,
+            scanned_pages: vec![],
             sections: vec![],
         };
         assert_eq!(title_for(&paper, "resnet.pdf"), "resnet");

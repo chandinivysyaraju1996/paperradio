@@ -10,7 +10,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
@@ -90,11 +90,29 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
 /// Extracts, lays out and sections a PDF, then saves a copy of the PDF and
 /// `sections.json` in the paper's folder. Returns the id and the paper.
 pub fn analyze(reader: &PdfReader, data: &DataDir, pdf: &Path) -> Result<(String, Paper)> {
+    analyze_with(reader, data, pdf, &mut |_, _| {})
+}
+
+/// Like [`analyze`]; `on_recognize(done, total)` reports progress through
+/// scanned pages being read with OCR.
+pub fn analyze_with(
+    reader: &PdfReader,
+    data: &DataDir,
+    pdf: &Path,
+    on_recognize: &mut dyn FnMut(usize, usize),
+) -> Result<(String, Paper)> {
     let bytes = fs::read(pdf).with_context(|| format!("reading {}", pdf.display()))?;
     let id = paper_id(&bytes);
-    let extracted = reader.extract(pdf)?;
+    let extracted = reader.extract_with(pdf, on_recognize)?;
+    if extracted.pages.iter().all(|p| p.lines.is_empty()) {
+        if !extracted.pages.is_empty() && !reader.can_recognize() {
+            bail!("its pages are scanned images, and this computer can't read scanned pages yet");
+        }
+        bail!("no text was found in it");
+    }
     let blocks = layout_document(extracted.pages);
-    let paper = build_paper(blocks, &extracted.outline);
+    let mut paper = build_paper(blocks, &extracted.outline);
+    paper.scanned_pages = extracted.recognized;
 
     let folder = data.paper(&id);
     fs::create_dir_all(&folder)?;
@@ -124,6 +142,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paper = Paper {
             title: Some("T".into()),
+            scanned_pages: vec![],
             sections: vec![Section {
                 title: "Abstract".into(),
                 kind: SectionKind::Abstract,

@@ -77,6 +77,45 @@ fn two_column_pdf_round_trip() {
     assert_eq!(script.chapters.len(), 3);
 }
 
+/// A page rendered from a text PDF, read back with the system's OCR.
+#[cfg(all(target_os = "macos", feature = "ocr"))]
+#[test]
+#[ignore = "needs PDFium from `paperradio setup`"]
+fn vision_reads_a_rendered_page() {
+    let reader = reader();
+    assert!(reader.can_recognize());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("page.pdf");
+    let lines = [
+        (0, 72.0, 760.0, "Deep Residual Learning", 18.0, true),
+        (
+            0,
+            72.0,
+            700.0,
+            "Deeper neural networks are more difficult to train.",
+            10.0,
+            false,
+        ),
+    ];
+    write_test_pdf(&reader, &path, 1, &lines).unwrap();
+    let image = reader.render_page(&path, 0).unwrap();
+    let found = paperradio_core::ocr::system_recognizer()
+        .unwrap()
+        .recognize(&image)
+        .unwrap();
+    let texts: Vec<&str> = found.iter().map(|t| t.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "Deep Residual Learning",
+            "Deeper neural networks are more difficult to train."
+        ]
+    );
+    // Top of the page first, in page fractions with the origin bottom-left.
+    assert!(found[0].y0 > found[1].y1, "{found:?}");
+    assert!(found.iter().all(|t| t.x0 > 0.1 && t.x0 < 0.15), "{found:?}");
+}
+
 #[test]
 #[ignore = "needs the Kokoro voice from `paperradio setup`"]
 fn kokoro_speaks() {

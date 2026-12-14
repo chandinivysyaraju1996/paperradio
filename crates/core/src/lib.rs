@@ -13,6 +13,7 @@ pub mod layout;
 pub mod library;
 pub mod models;
 pub mod notes;
+pub mod ocr;
 pub mod paper;
 pub mod pdf;
 pub mod player;
